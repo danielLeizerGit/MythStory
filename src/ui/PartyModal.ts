@@ -93,6 +93,9 @@ export function renderPartyModalContent(
           )
           .join('');
 
+  const isLocalhost =
+    window.location.hostname === '127.0.0.1' || window.location.hostname === 'localhost';
+
   modalRoot.innerHTML = `
     <div class="parchment-modal party-modal">
       <div class="modal-head">
@@ -155,6 +158,11 @@ export function renderPartyModalContent(
       }
 
       ${state.errorText ? `<div class="party-err-banner">⚠️ ${state.errorText}</div>` : ''}
+      ${
+        isInParty && isLocalhost
+          ? `<div class="party-err-banner" style="background:#fff7d6; border-color:#d98a1c; color:#5e3700;">💡 You are hosting on <b>localhost</b> (works in 2 tabs on this PC). To play with friends or mobile, open your live GitHub link (<code>https://danielleizergit.github.io/MythStory/</code>) and create the party there!</div>`
+          : ''
+      }
 
       <div class="party-body-grid">
         <div>

@@ -13,10 +13,18 @@ import {
 
 const PEER_PREFIX = 'aethelia-coop-v1-';
 const MAX_PARTY_SIZE = 6;
-const STALE_PEER_MS = 7500;
+const STALE_PEER_MS = 14000;
+
+const ICE_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+];
 
 export interface CoopEventHandlers {
   onPartyStateChanged?: (state: PartyStateSnapshot) => void;
+  onGuestAutoWarpToHost?: (mapId: string, x: number, y: number, hostName: string) => void;
   onReceivePartyExp?: (mapId: string, amount: number, sourceName: string, monsterName: string) => void;
   onReceivePartyMoney?: (mapId: string, copperAmount: number, sourceName: string) => void;
   onReceiveMonsterHit?: (
@@ -205,16 +213,30 @@ export class CoopPartyNetwork implements NetworkAdapter {
   private hostConnections = new Map<string, DataConnection>();
   private guestConn: DataConnection | null = null;
   private localChannel: BroadcastChannel | null = null;
+  private connectTimeout: number | null = null;
+  private didAutoWarpGuest = false;
 
   private handlers: CoopEventHandlers = {};
   private lastStateBroadcast = 0;
   private seenPacketIds = new Set<string>();
   private packetSeq = 0;
   private pruneInterval: number | null = null;
+  private heartbeatInterval: number | null = null;
 
   constructor(handlers: CoopEventHandlers = {}) {
     this.handlers = handlers;
-    this.pruneInterval = window.setInterval(() => this.pruneStalePeers(), 2000);
+    this.pruneInterval = window.setInterval(() => this.pruneStalePeers(), 3000);
+    // Keepalive heartbeat every 1s so mobile browsers & paused tabs never drop out of the roster!
+    this.heartbeatInterval = window.setInterval(() => {
+      if (this.role !== 'solo' && this.status === 'connected' && this.localSnapshot) {
+        this.broadcastWire(
+          this.makePacket({
+            type: 'player_state',
+            snapshot: { ...this.localSnapshot, isHost: this.role === 'host', lastSeen: Date.now() },
+          })
+        );
+      }
+    }, 1000);
   }
 
   public setHandlers(handlers: CoopEventHandlers): void {
@@ -313,12 +335,7 @@ export class CoopPartyNetwork implements NetworkAdapter {
     try {
       const peer = new Peer(`${PEER_PREFIX}${code.toLowerCase()}`, {
         debug: 0,
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-          ],
-        },
+        config: { iceServers: ICE_SERVERS },
       });
       this.peer = peer;
 
@@ -336,7 +353,8 @@ export class CoopPartyNetwork implements NetworkAdapter {
           conn.close();
           return;
         }
-        conn.on('open', () => {
+        const handleOpen = () => {
+          if (this.hostConnections.has(conn.peer)) return;
           this.hostConnections.set(conn.peer, conn);
           // Sync current host settings & local player immediately to new guest
           this.sendToConn(conn, this.makePacket({ type: 'party_settings', settings: this.settings }));
@@ -356,7 +374,13 @@ export class CoopPartyNetwork implements NetworkAdapter {
           // Let Host GameEngine push immediate authoritative Clock/Weather & World Progress sync!
           this.handlers.onHostPeerJoined?.();
           this.emitState();
-        });
+        };
+
+        if (conn.open) {
+          handleOpen();
+        } else {
+          conn.on('open', handleOpen);
+        }
 
         conn.on('data', (raw) => {
           const pkt = raw as WirePacket;
@@ -407,36 +431,49 @@ export class CoopPartyNetwork implements NetworkAdapter {
     this.status = 'connecting';
     this.transport = 'none';
     this.errorText = undefined;
+    this.didAutoWarpGuest = false;
     this.pushSystemChat(`Connecting to Party Room "${code}"…`);
     this.emitState();
+
+    // Connection timeout watchdog (helpful on mobile cellular symmetric NAT!)
+    this.connectTimeout = window.setTimeout(() => {
+      if (this.role === 'guest' && this.status === 'connecting') {
+        this.status = 'error';
+        this.errorText = `Timed out reaching "${code}". Make sure Host tab is open, and if on mobile 4G/5G try switching to Wi-Fi!`;
+        this.pushSystemChat(`⚠️ ${this.errorText}`);
+        this.emitState();
+      }
+    }, 11000);
 
     // 1. Same-browser BroadcastChannel bridge (instant connect if testing in 2 tabs!)
     this.openLocalChannel(code);
 
-    // 2. Free WebRTC PeerJS Guest connection to Host Peer ID
+    // 2. Free WebRTC PeerJS Guest connection to Host Peer ID (JSON serialization for iOS/Android mobile compatibility!)
     try {
       const peer = new Peer({
         debug: 0,
-        config: {
-          iceServers: [
-            { urls: 'stun:stun.l.google.com:19302' },
-            { urls: 'stun:stun1.l.google.com:19302' },
-          ],
-        },
+        config: { iceServers: ICE_SERVERS },
       });
       this.peer = peer;
 
       peer.on('open', () => {
         if (this.peer !== peer) return;
-        const conn = peer.connect(`${PEER_PREFIX}${code.toLowerCase()}`, { reliable: true });
+        const conn = peer.connect(`${PEER_PREFIX}${code.toLowerCase()}`, {
+          reliable: true,
+          serialization: 'json',
+        });
         this.guestConn = conn;
 
-        conn.on('open', () => {
+        const handleGuestOpen = () => {
           if (this.guestConn !== conn) return;
+          if (this.connectTimeout !== null) {
+            clearTimeout(this.connectTimeout);
+            this.connectTimeout = null;
+          }
           this.status = 'connected';
           this.transport = 'webrtc';
           this.errorText = undefined;
-          this.pushSystemChat(`🟢 Joined Party "${code}" via P2P WebRTC!`);
+          this.pushSystemChat(`🟢 Connected to Party "${code}" via P2P WebRTC! Syncing to Host…`);
           if (this.localSnapshot) {
             this.sendToConn(
               conn,
@@ -444,7 +481,13 @@ export class CoopPartyNetwork implements NetworkAdapter {
             );
           }
           this.emitState();
-        });
+        };
+
+        if (conn.open) {
+          handleGuestOpen();
+        } else {
+          conn.on('open', handleGuestOpen);
+        }
 
         conn.on('data', (raw) => {
           const pkt = raw as WirePacket;
@@ -536,6 +579,11 @@ export class CoopPartyNetwork implements NetworkAdapter {
     }
 
     this.remotePeers.clear();
+    if (this.connectTimeout !== null) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+    }
+    this.didAutoWarpGuest = false;
     this.role = 'solo';
     this.mode = 'solo';
     this.status = 'idle';
@@ -563,6 +611,10 @@ export class CoopPartyNetwork implements NetworkAdapter {
     if (this.pruneInterval !== null) {
       clearInterval(this.pruneInterval);
       this.pruneInterval = null;
+    }
+    if (this.heartbeatInterval !== null) {
+      clearInterval(this.heartbeatInterval);
+      this.heartbeatInterval = null;
     }
     this.leaveParty(false);
   }
@@ -815,6 +867,16 @@ export class CoopPartyNetwork implements NetworkAdapter {
             this.handlers.onHostPeerJoined?.();
           }
           this.emitState();
+        }
+        // Auto-warp Guest right to the Party Host's map & coordinates when first connecting!
+        if (this.role === 'guest' && pkt.snapshot.isHost && !this.didAutoWarpGuest) {
+          this.didAutoWarpGuest = true;
+          this.handlers.onGuestAutoWarpToHost?.(
+            pkt.snapshot.mapId,
+            pkt.snapshot.x,
+            pkt.snapshot.y,
+            pkt.snapshot.appearance.name
+          );
         }
         break;
       }

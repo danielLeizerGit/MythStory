@@ -112,6 +112,17 @@ if (pendingInviteRoom) {
 
 const coopNetwork = new CoopPartyNetwork({
   onPartyStateChanged: (state) => renderPartyHudAndModal(state),
+  onGuestAutoWarpToHost: (mapId, x, y, hostName) => {
+    if (!engine) return;
+    const sameMap = engine.currentMap.id === mapId;
+    const farAway = !sameMap || Math.hypot(engine.px - x, engine.py - y) > 360;
+    if (farAway) {
+      engine.loadMap(mapId, x + 42, y, true);
+      showWorldToast(`🤝 Joined ${hostName}'s Party — Warped right beside them at ${WORLD_MAPS[mapId]?.name ?? mapId}!`);
+    } else {
+      showWorldToast(`🤝 Connected to ${hostName}'s Party!`);
+    }
+  },
   onReceivePartyExp: (mapId, amount, sourceName, monsterName) =>
     engine?.receivePartyExp(mapId, amount, sourceName, monsterName),
   onReceivePartyMoney: (mapId, copperAmount, sourceName) =>
