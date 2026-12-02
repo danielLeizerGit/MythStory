@@ -9,6 +9,7 @@ export interface PartyModalActions {
   onUpdateSettings: (partial: Partial<PartySettings>) => void;
   onSendChat: (text: string) => void;
   onWarpToMap: (mapId: string, x: number, y: number) => void;
+  onCopiedLink?: () => void;
   onClose: () => void;
 }
 
@@ -199,18 +200,37 @@ export function renderPartyModalContent(
   });
 
   const copyBtn = modalRoot.querySelector('#party-copy-link') as HTMLButtonElement | null;
-  copyBtn?.addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.writeText(state.inviteUrl);
-      copyBtn.textContent = '✓ Link Copied!';
-      setTimeout(() => {
-        if (copyBtn) copyBtn.textContent = '📋 Copy Link';
-      }, 2200);
-    } catch {
+  copyBtn?.addEventListener('click', () => {
+    const urlText = state.inviteUrl;
+    const markCopied = () => {
+      if (copyBtn) {
+        copyBtn.textContent = '✓ Link Copied!';
+        window.setTimeout(() => {
+          if (copyBtn.isConnected) copyBtn.textContent = '📋 Copy Link';
+        }, 2200);
+      }
+      actions.onCopiedLink?.();
+    };
+
+    const fallbackCopy = () => {
       const inp = modalRoot.querySelector('#party-invite-url') as HTMLInputElement | null;
-      inp?.select();
-      document.execCommand('copy');
-      copyBtn.textContent = '✓ Copied!';
+      if (inp) {
+        inp.focus();
+        inp.select();
+        inp.setSelectionRange(0, urlText.length);
+      }
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      markCopied();
+    };
+
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(urlText).then(markCopied).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
     }
   });
 

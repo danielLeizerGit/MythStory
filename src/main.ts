@@ -179,12 +179,15 @@ function getPartyModalActions() {
       engine.loadMap(mapId, x, y, true);
       showWorldToast(`🪽 Warped to teammate at ${WORLD_MAPS[mapId]?.name ?? mapId}!`);
     },
+    onCopiedLink: () => {
+      showWorldToast('📋 Party Invite Link copied! Paste it to your friends to play together!');
+    },
     onClose: closeModal,
   };
 }
 
-function renderPartyHudAndModal(state: PartyStateSnapshot): void {
-  renderMapleChatBox(state);
+/** Updates ONLY the lightweight left-side Party HUD & badge (NEVER rebuilds the Party Modal!) */
+function renderPartySidebarHud(state: PartyStateSnapshot): void {
   const isInParty = state.role !== 'solo';
   if (isInParty) {
     partyBadge.textContent = String(state.members.length);
@@ -196,51 +199,57 @@ function renderPartyHudAndModal(state: PartyStateSnapshot): void {
   // Update live left-side MapleStory Party HUD when in a party
   if (!isInParty || !engine) {
     partyHud.classList.add('hidden');
-  } else {
-    const myId = coopNetwork.getLocalSessionId();
-    const rowsHtml = state.members
-      .map((m) => {
-        const isMe = m.id === myId;
-        const hpPct = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100)));
-        const mpPct = Math.max(0, Math.min(100, Math.round((m.mp / Math.max(1, m.maxMp)) * 100)));
-        const mapShort = WORLD_MAPS[m.mapId]?.name ?? m.mapId;
-        return `
-          <div class="ph-member ${isMe ? 'me' : ''}">
-            <div class="ph-top">
-              <span class="ph-name">${m.isHost ? '👑' : ''}${m.appearance.name} <em>Lv.${m.level}</em></span>
-              ${
-                !isMe
-                  ? `<button class="mini-btn ph-warp" data-ph-map="${m.mapId}" data-ph-x="${Math.round(m.x)}" data-ph-y="${Math.round(m.y)}" title="Warp to ${m.appearance.name}">🪽</button>`
-                  : `<span class="ph-room">${state.roomCode}</span>`
-              }
-            </div>
-            <div class="ph-bars">
-              <div class="ph-bar hp"><div style="width:${hpPct}%;"></div></div>
-              <div class="ph-bar mp"><div style="width:${mpPct}%;"></div></div>
-            </div>
-            <div class="ph-map">${mapShort}</div>
-          </div>
-        `;
-      })
-      .join('');
-
-    partyHud.innerHTML = `
-      <div class="ph-head">
-        <span>🤝 Party (${state.members.length}/6)</span>
-        <span style="font-size:10px; color:#a8e6ff;">${state.settings.shareExp ? 'EXP✓' : ''} ${state.settings.shareMoney ? 'Coin✓' : ''}</span>
-      </div>
-      ${rowsHtml}
-    `;
-    partyHud.classList.remove('hidden');
-
-    partyHud.querySelectorAll<HTMLElement>('[data-ph-map]').forEach((b) => {
-      b.addEventListener('click', () => {
-        engine?.loadMap(b.dataset.phMap!, Number(b.dataset.phX), Number(b.dataset.phY), true);
-      });
-    });
+    return;
   }
 
-  // Smoothly refresh Party Modal if open (without interrupting typing in an input!)
+  const myId = coopNetwork.getLocalSessionId();
+  const rowsHtml = state.members
+    .map((m) => {
+      const isMe = m.id === myId;
+      const hpPct = Math.max(0, Math.min(100, Math.round((m.hp / Math.max(1, m.maxHp)) * 100)));
+      const mpPct = Math.max(0, Math.min(100, Math.round((m.mp / Math.max(1, m.maxMp)) * 100)));
+      const mapShort = WORLD_MAPS[m.mapId]?.name ?? m.mapId;
+      return `
+        <div class="ph-member ${isMe ? 'me' : ''}">
+          <div class="ph-top">
+            <span class="ph-name">${m.isHost ? '👑' : ''}${m.appearance.name} <em>Lv.${m.level}</em></span>
+            ${
+              !isMe
+                ? `<button class="mini-btn ph-warp" data-ph-map="${m.mapId}" data-ph-x="${Math.round(m.x)}" data-ph-y="${Math.round(m.y)}" title="Warp to ${m.appearance.name}">🪽</button>`
+                : `<span class="ph-room">${state.roomCode}</span>`
+            }
+          </div>
+          <div class="ph-bars">
+            <div class="ph-bar hp"><div style="width:${hpPct}%;"></div></div>
+            <div class="ph-bar mp"><div style="width:${mpPct}%;"></div></div>
+          </div>
+          <div class="ph-map">${mapShort}</div>
+        </div>
+      `;
+    })
+    .join('');
+
+  partyHud.innerHTML = `
+    <div class="ph-head">
+      <span>🤝 Party (${state.members.length}/6)</span>
+      <span style="font-size:10px; color:#a8e6ff;">${state.settings.shareExp ? 'EXP✓' : ''} ${state.settings.shareMoney ? 'Coin✓' : ''}</span>
+    </div>
+    ${rowsHtml}
+  `;
+  partyHud.classList.remove('hidden');
+
+  partyHud.querySelectorAll<HTMLElement>('[data-ph-map]').forEach((b) => {
+    b.addEventListener('click', () => {
+      engine?.loadMap(b.dataset.phMap!, Number(b.dataset.phX), Number(b.dataset.phY), true);
+    });
+  });
+}
+
+function renderPartyHudAndModal(state: PartyStateSnapshot): void {
+  renderMapleChatBox(state);
+  renderPartySidebarHud(state);
+
+  // Only refresh Party Modal on actual Party State changes (NOT on the 100ms HUD loop!)
   if (activeModal === 'party') {
     const focused = document.activeElement;
     const isTyping =
@@ -637,7 +646,7 @@ function startGameWithCharacter(character: CharacterSave): void {
       onHudUpdate: (char, map, cds, env) => {
         updateHud(char, map, cds, env);
         if (coopNetwork.isPartyActive()) {
-          renderPartyHudAndModal(coopNetwork.getStateSnapshot());
+          renderPartySidebarHud(coopNetwork.getStateSnapshot());
         }
       },
       onOpenNpc: (npc) => {
@@ -685,6 +694,13 @@ function startGameWithCharacter(character: CharacterSave): void {
   };
   minimapRaf = requestAnimationFrame(drawMini);
 }
+
+// Allow clicking the dark backdrop outside any modal to close cleanly too
+modalRoot.addEventListener('mousedown', (e) => {
+  if (e.target === modalRoot && activeModal !== 'none') {
+    closeModal();
+  }
+});
 
 // Wire HUD buttons
 document.getElementById('btn-open-worldmap')?.addEventListener('click', showWorldMap);
