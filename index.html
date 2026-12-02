@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Aethelia — Ancient Mythic 2D MMO</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Fredoka:wght@600;700&family=Nunito:wght@600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Screen 1: Login, Character Select & Character Creator -->
+      <div id="invite-banner" class="invite-banner hidden"></div>
+      <div id="login-root" class="screen" style="--login-bg: url('./assets/bg_login.jpg')"></div>
+
+      <!-- Screen 2: Live 2D World Viewport & MapleStory-style HUD -->
+      <div id="game-root" class="screen hidden">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- Top-left Classic MapleStory Minimap -->
+        <div id="minimap-panel" class="maple-panel">
+          <div class="minimap-header">
+            <span id="minimap-region" class="minimap-title">A Split Mythic Road</span>
+            <span id="minimap-dims" class="minimap-badge">3,960px • 26s walk</span>
+          </div>
+          <canvas id="minimap-canvas" width="224" height="86"></canvas>
+          <div class="minimap-footer">
+            <span id="minimap-coords">X: 380 / 3960</span>
+            <button id="btn-open-worldmap" class="mini-btn" title="World Map [M]">🗺 World Map [M]</button>
+          </div>
+        </div>
+
+        <!-- Live MapleStory Co-op Party Sidebar HUD (appears automatically when in a Party!) -->
+        <div id="party-hud" class="maple-panel party-hud hidden"></div>
+
+        <!-- Top-center Mythic Clock (Sundial + Digital) & Weather Oracle HUD -->
+        <div id="env-panel" class="maple-panel">
+          <div class="env-row">
+            <div class="env-chip" id="env-time-chip" title="Mythic World Clock & Day/Night Cycle">
+              <div class="sundial-face" id="sundial-face">
+                <div class="sundial-hand" id="sundial-hand"></div>
+                <div class="sundial-center" id="env-time-icon">☀️</div>
+              </div>
+              <div>
+                <div id="env-time-name" class="env-main">10:00 • Day 1</div>
+                <div id="env-time-sub" class="env-sub">Helios's Zenith • Dusk in 1m 10s</div>
+              </div>
+            </div>
+            <div class="env-divider"></div>
+            <div class="env-chip" id="env-weather-chip" title="Current Mythic Weather">
+              <span id="env-weather-icon">🌤️</span>
+              <div>
+                <div id="env-weather-name" class="env-main">Clear</div>
+                <div id="env-weather-sub" class="env-sub">Serene Skies</div>
+              </div>
+            </div>
+            <div class="env-actions">
+              <button id="btn-toggle-debug" class="mini-btn debug-toggle-btn" title="Open Clock & Weather Debug Panel [F9]">🛠 Debug</button>
+            </div>
+          </div>
+          <div id="env-badges" class="env-badges"></div>
+        </div>
+
+        <!-- Live Weather Warning Alert Banner -->
+        <div id="weather-warning-banner" class="weather-warning hidden">
+          <div class="ww-top">
+            <span id="ww-title" class="ww-title">⛈️ SEVERE STORM WARNING</span>
+            <span id="ww-countdown" class="ww-countdown">Arriving in 10s</span>
+          </div>
+          <div id="ww-detail" class="ww-detail">Storm Eagles incoming!</div>
+          <div class="ww-bar-track"><div id="ww-bar-fill" class="ww-bar-fill" style="width:100%"></div></div>
+        </div>
+
+        <!-- World Cycle Shift Toast Banner -->
+        <div id="world-toast" class="world-toast hidden"></div>
+
+        <!-- Non-Blocking Clock & Weather Warning Debug Drawer [F9] -->
+        <div id="debug-panel" class="maple-panel debug-drawer hidden">
+          <div class="debug-head">
+            <span>🛠 Clock & Weather Debug</span>
+            <button id="btn-close-debug" class="debug-x-btn" title="Close [F9]">✕</button>
+          </div>
+
+          <div class="debug-section">
+            <div class="debug-label">
+              <span>🕒 Mythic Clock</span>
+              <span id="dbg-clock-readout" class="dbg-mono">Day 1 • 10:00 (1×)</span>
+            </div>
+            <input id="dbg-time-slider" type="range" min="0" max="23.95" step="0.05" value="10" class="dbg-slider" />
+            <div class="dbg-btn-row">
+              <button class="dbg-btn" data-jump-hour="6.0">🌅 Dawn</button>
+              <button class="dbg-btn" data-jump-hour="12.0">☀️ Noon</button>
+              <button class="dbg-btn" data-jump-hour="18.2">🌇 Dusk</button>
+              <button class="dbg-btn" data-jump-hour="23.0">🌙 Night</button>
+            </div>
+            <div class="debug-label" style="margin-top:7px;"><span>⏩ Clock Speed</span></div>
+            <div class="dbg-btn-row">
+              <button class="dbg-btn" data-clock-speed="0">⏸ 0×</button>
+              <button class="dbg-btn active" data-clock-speed="1">1×</button>
+              <button class="dbg-btn" data-clock-speed="5">5×</button>
+              <button class="dbg-btn" data-clock-speed="20">20×</button>
+              <button class="dbg-btn" data-clock-speed="60">60×</button>
+            </div>
+          </div>
+
+          <div class="debug-section">
+            <div class="debug-label"><span>⚠️ Trigger Weather Warning (8s Test)</span></div>
+            <div class="dbg-btn-row">
+              <button class="dbg-btn warn-severe" data-warn-weather="storm">⛈️ Storm</button>
+              <button class="dbg-btn warn-caution" data-warn-weather="fog">🌫️ Fog</button>
+              <button class="dbg-btn warn-caution" data-warn-weather="rain">🌧️ Rain</button>
+              <button class="dbg-btn warn-info" data-warn-weather="sunbloom">✨ Sunbloom</button>
+              <button class="dbg-btn" id="dbg-clear-warn">✕ Cancel</button>
+            </div>
+          </div>
+
+          <div class="debug-section">
+            <div class="debug-label"><span>🌦 Force Weather Instantly</span></div>
+            <div class="dbg-btn-row">
+              <button class="dbg-btn" data-set-weather="clear">🌤️ Clear</button>
+              <button class="dbg-btn" data-set-weather="rain">🌧️ Rain</button>
+              <button class="dbg-btn" data-set-weather="storm">⛈️ Storm</button>
+              <button class="dbg-btn" data-set-weather="fog">🌫️ Fog</button>
+              <button class="dbg-btn" data-set-weather="sunbloom">✨ Sunbloom</button>
+              <button class="dbg-btn warn-severe" id="dbg-lightning">⚡ Bolt</button>
+            </div>
+          </div>
+
+          <div class="debug-section">
+            <div class="debug-label">
+              <span>📖 Grimoire Debug</span>
+            </div>
+            <div class="dbg-btn-row">
+              <button class="dbg-btn" id="dbg-reveal-grimoires" title="Show undiscovered Grimoire spells & drop sources inside [K]">👁 Reveal Hidden: OFF</button>
+              <button class="dbg-btn" id="dbg-drop-grimoire" title="Drop a random Grimoire book at your feet to test [Z] pickup & reading">📖 Drop Grimoire</button>
+              <button class="dbg-btn" id="dbg-unlock-flood" title="Unlock all 15 Great Deluge stages on the World Map [M]">🌊 Unlock 15 Stages</button>
+            </div>
+          </div>
+
+          <div class="debug-section">
+            <div class="debug-label">
+              <span>🐉 Active Monsters on Map</span>
+              <button class="dbg-btn" id="dbg-level-up" title="Test Level 10 Job Skills & Synergies">+1 Lv</button>
+            </div>
+            <div id="dbg-monster-list" class="dbg-monster-list">Scanning map...</div>
+          </div>
+        </div>
+
+        <!-- Top-right Interactive Tutorial / Lv.10 Quest Tracker & Quick Controls -->
+        <div id="top-right-panel">
+          <div id="quest-banner" class="maple-panel quest-box">
+            <div class="quest-header-row">
+              <div id="quest-header" class="quest-header">🏛 Mythic Journey</div>
+              <button id="btn-tutorial-action" class="tut-link-btn">Skip</button>
+            </div>
+            <div id="quest-text" class="quest-body">Reach Level 10 to unlock your First Job!</div>
+            <div id="tut-keys-row" class="tut-keys-row hidden"></div>
+            <div id="tut-progress-track" class="tut-progress-track hidden">
+              <div id="tut-progress-fill" class="tut-progress-fill" style="width: 0%"></div>
+            </div>
+            <button id="btn-job-advance-now" class="gold-btn hidden">✨ Choose First Job!</button>
+          </div>
+          <div class="controls-hint maple-panel">
+            <span><b>←→ / AD</b> Move</span>
+            <span><b>Space/Alt</b> Jump</span>
+            <span><b>↑↓</b> Climb / Portal</span>
+            <span><b>Ctrl/X</b> Strike</span>
+            <span><b>1-4</b> Skills</span>
+            <span><b>Q/E</b> Potions</span>
+            <span><b>F</b> Talk</span>
+            <span><b>Z</b> Pick Up</span>
+            <span><b>I</b> Bag & Equip</span>
+          </div>
+        </div>
+
+        <!-- Bottom Authentic MapleStory Status & Quickslot HUD -->
+        <div id="hud-bar">
+          <div class="hud-left">
+            <div class="level-crest">
+              <span class="lv-label">LV</span>
+              <span id="hud-level" class="lv-num">1</span>
+            </div>
+            <div class="char-identity">
+              <div class="char-name-row">
+                <span id="hud-name" class="hud-name">Hero</span>
+                <span id="hud-job" class="hud-job-pill">Beginner</span>
+              </div>
+              <div class="hud-bars">
+                <div class="stat-bar hp-bar">
+                  <div id="hud-hp-fill" class="stat-fill" style="width: 100%"></div>
+                  <span id="hud-hp-text" class="stat-text">HP 100 / 100</span>
+                </div>
+                <div class="stat-bar mp-bar">
+                  <div id="hud-mp-fill" class="stat-fill" style="width: 100%"></div>
+                  <span id="hud-mp-text" class="stat-text">MP 60 / 60</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hud-center">
+            <div id="hud-skills" class="skill-slots"></div>
+            <div class="potion-slots">
+              <button id="btn-hp-pot" class="slot-btn pot-hp" title="Crimson Nectar [Q]">
+                <span class="slot-key">Q</span>
+                <span class="slot-icon">🧪</span>
+                <span id="hud-hp-pots" class="slot-count">8</span>
+              </button>
+              <button id="btn-mp-pot" class="slot-btn pot-mp" title="Azure Ambrosia [E]">
+                <span class="slot-key">E</span>
+                <span class="slot-icon">💧</span>
+                <span id="hud-mp-pots" class="slot-count">6</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="hud-right">
+            <div class="drachma-pill" id="hud-currency" title="100 Copper = 1 Silver • 100 Silver = 1 Gold">
+              <span class="coin-s">● 1s</span> <span class="coin-c">● 85c</span>
+            </div>
+            <div class="hud-menu-btns">
+              <button id="btn-party" class="hud-btn party-hud-btn" title="Free P2P Co-op Party & Invite Link [O]">🤝 Party <span id="party-badge" class="party-count-badge hidden">1</span></button>
+              <button id="btn-inventory" class="hud-btn" title="Equipment & Inventory [I]">🎒 Bag</button>
+              <button id="btn-stats" class="hud-btn" title="Open Skill Tree & Stats [K]">✨ Skills <span id="stat-dot" class="notif-dot hidden">!</span></button>
+              <button id="btn-stylist" class="hud-btn" title="Edit Appearance">Look</button>
+              <button id="btn-audio" class="hud-btn" title="Toggle Lyre Audio">🔊</button>
+              <button id="btn-logout" class="hud-btn danger" title="Character Select">Menu</button>
+            </div>
+          </div>
+
+          <!-- Full-width glossy EXP ribbon along very bottom (classic MapleStory!) -->
+          <div class="exp-strip">
+            <div id="hud-exp-fill" class="exp-fill" style="width: 0%"></div>
+            <span id="hud-exp-text" class="exp-text">EXP 0 / 50 (0.0%)</span>
+          </div>
+        </div>
+
+        <!-- Modal Overlay Layer -->
+        <div id="modal-root" class="modal-backdrop hidden"></div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

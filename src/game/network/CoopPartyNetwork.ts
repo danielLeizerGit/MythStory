@@ -1,0 +1,834 @@
+import Peer, { DataConnection } from 'peerjs';
+import {
+  MonsterKind,
+  NetworkAdapter,
+  PartyChatMessage,
+  PartySettings,
+  PartyStateSnapshot,
+  RemotePlayerSnapshot,
+  VisualEffect,
+} from '../types';
+
+const PEER_PREFIX = 'aethelia-coop-v1-';
+const MAX_PARTY_SIZE = 6;
+const STALE_PEER_MS = 7500;
+
+export interface CoopEventHandlers {
+  onPartyStateChanged?: (state: PartyStateSnapshot) => void;
+  onReceivePartyExp?: (mapId: string, amount: number, sourceName: string, monsterName: string) => void;
+  onReceivePartyMoney?: (mapId: string, copperAmount: number, sourceName: string) => void;
+  onReceiveMonsterHit?: (
+    mapId: string,
+    zoneIndex: number,
+    kind: MonsterKind,
+    mx: number,
+    my: number,
+    dmg: number,
+    isCrit: boolean
+  ) => void;
+  onReceiveSkillVfx?: (
+    mapId: string,
+    x: number,
+    y: number,
+    kind: VisualEffect['kind'],
+    color: string,
+    facing: 1 | -1,
+    scale: number
+  ) => void;
+  onReceiveStoryEvent?: (mapId: string, eventKey: string, triggeredBy: string) => void;
+}
+
+type WirePacket =
+  | {
+      pid: string;
+      senderId: string;
+      type: 'player_state';
+      snapshot: RemotePlayerSnapshot;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'party_exp';
+      mapId: string;
+      amount: number;
+      sourceName: string;
+      monsterName: string;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'party_money';
+      mapId: string;
+      copperAmount: number;
+      sourceName: string;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'monster_hit';
+      mapId: string;
+      zoneIndex: number;
+      kind: MonsterKind;
+      mx: number;
+      my: number;
+      dmg: number;
+      isCrit: boolean;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'skill_vfx';
+      mapId: string;
+      x: number;
+      y: number;
+      kind: VisualEffect['kind'];
+      color: string;
+      facing: 1 | -1;
+      scale: number;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'story_event';
+      mapId: string;
+      eventKey: string;
+      triggeredBy: string;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'party_chat';
+      message: PartyChatMessage;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'party_settings';
+      settings: PartySettings;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'player_leave';
+      name: string;
+    };
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+type WirePayload = DistributiveOmit<WirePacket, 'pid' | 'senderId'>;
+
+export function generateRoomCode(): string {
+  const words = ['HELIOS', 'OLYMPA', 'ARARAT', 'DELUGE', 'CEDAR', 'ZION', 'NORDIC', 'NILE', 'KYOTO'];
+  const word = words[Math.floor(Math.random() * words.length)];
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `${word}-${num}`;
+}
+
+export function sanitizeRoomCode(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
+}
+
+export function getInviteRoomFromUrl(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('room');
+    if (!code) return null;
+    const clean = sanitizeRoomCode(code);
+    return clean.length >= 3 ? clean : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildInviteUrl(roomCode: string): string {
+  const url = new URL(window.location.href);
+  url.searchParams.set('room', roomCode);
+  return url.toString();
+}
+
+/**
+ * Zero-Cost Peer-to-Peer WebRTC (PeerJS) + BroadcastChannel Co-op Party Network!
+ * - Zero paid server required: connects browsers directly via free WebRTC signaling + STUN.
+ * - Also bridges same-browser tabs instantly via BroadcastChannel so you can test Co-op
+ *   with two local tabs even offline, while friends join from anywhere via your Invite Link!
+ */
+export class CoopPartyNetwork implements NetworkAdapter {
+  public mode: 'solo' | 'lan' | 'p2p' = 'solo';
+
+  private localSessionId = `peer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  private localSnapshot: RemotePlayerSnapshot | null = null;
+  private remotePeers = new Map<string, RemotePlayerSnapshot>();
+  private chatHistory: PartyChatMessage[] = [];
+  private settings: PartySettings = { shareExp: true, shareMoney: true };
+
+  private role: 'solo' | 'host' | 'guest' = 'solo';
+  private status: 'idle' | 'connecting' | 'connected' | 'error' = 'idle';
+  private transport: 'none' | 'webrtc' | 'local_tab' = 'none';
+  private roomCode = '';
+  private errorText: string | undefined = undefined;
+
+  private peer: Peer | null = null;
+  private hostConnections = new Map<string, DataConnection>();
+  private guestConn: DataConnection | null = null;
+  private localChannel: BroadcastChannel | null = null;
+
+  private handlers: CoopEventHandlers = {};
+  private lastStateBroadcast = 0;
+  private seenPacketIds = new Set<string>();
+  private packetSeq = 0;
+  private pruneInterval: number | null = null;
+
+  constructor(handlers: CoopEventHandlers = {}) {
+    this.handlers = handlers;
+    this.pruneInterval = window.setInterval(() => this.pruneStalePeers(), 2000);
+  }
+
+  public setHandlers(handlers: CoopEventHandlers): void {
+    this.handlers = handlers;
+  }
+
+  public getLocalSessionId(): string {
+    return this.localSessionId;
+  }
+
+  public isPartyActive(): boolean {
+    return this.role !== 'solo' && this.status === 'connected';
+  }
+
+  public getPartySettings(): PartySettings {
+    return { ...this.settings };
+  }
+
+  public getStateSnapshot(): PartyStateSnapshot {
+    const members: RemotePlayerSnapshot[] = [];
+    if (this.localSnapshot) {
+      members.push({ ...this.localSnapshot, isHost: this.role === 'host' });
+    }
+    const now = Date.now();
+    for (const p of this.remotePeers.values()) {
+      if (now - (p.lastSeen ?? 0) <= STALE_PEER_MS) {
+        members.push(p);
+      }
+    }
+    return {
+      role: this.role,
+      status: this.status,
+      roomCode: this.roomCode,
+      inviteUrl: this.roomCode ? buildInviteUrl(this.roomCode) : '',
+      transport: this.transport,
+      errorText: this.errorText,
+      settings: { ...this.settings },
+      members,
+      chat: this.chatHistory.slice(-30),
+    };
+  }
+
+  public getRemotePlayers(mapId: string): RemotePlayerSnapshot[] {
+    if (this.role === 'solo') return [];
+    const now = Date.now();
+    const out: RemotePlayerSnapshot[] = [];
+    for (const p of this.remotePeers.values()) {
+      if (p.mapId === mapId && now - (p.lastSeen ?? 0) <= STALE_PEER_MS) {
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
+  public getSameMapPartyCount(mapId: string): number {
+    if (!this.isPartyActive()) return 1;
+    return 1 + this.getRemotePlayers(mapId).length;
+  }
+
+  // ================= HOST & JOIN LIFECYCLE =================
+
+  public hostParty(customCode?: string): void {
+    this.leaveParty(false);
+
+    const code = customCode ? sanitizeRoomCode(customCode) : generateRoomCode();
+    this.roomCode = code;
+    this.role = 'host';
+    this.mode = 'p2p';
+    this.status = 'connecting';
+    this.transport = 'none';
+    this.errorText = undefined;
+    this.pushSystemChat(`Creating free P2P Party Room "${code}"…`);
+    this.emitState();
+
+    // Update browser URL cleanly so copying address bar also works as an invite link!
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', code);
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      // ignore
+    }
+
+    // 1. Open instant same-browser BroadcastChannel bridge (for offline / 2-tab local testing!)
+    this.openLocalChannel(code);
+
+    // 2. Open free WebRTC PeerJS Host node (works across LAN & worldwide Internet for $0!)
+    try {
+      const peer = new Peer(`${PEER_PREFIX}${code.toLowerCase()}`, {
+        debug: 0,
+        config: {
+          iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+          ],
+        },
+      });
+      this.peer = peer;
+
+      peer.on('open', () => {
+        if (this.peer !== peer) return;
+        this.status = 'connected';
+        this.transport = 'webrtc';
+        this.errorText = undefined;
+        this.pushSystemChat(`🟢 Party Ready! Send the Invite Link to up to ${MAX_PARTY_SIZE - 1} friends.`);
+        this.emitState();
+      });
+
+      peer.on('connection', (conn) => {
+        if (this.hostConnections.size >= MAX_PARTY_SIZE - 1) {
+          conn.close();
+          return;
+        }
+        conn.on('open', () => {
+          this.hostConnections.set(conn.peer, conn);
+          // Sync current host settings & local player immediately to new guest
+          this.sendToConn(conn, this.makePacket({ type: 'party_settings', settings: this.settings }));
+          if (this.localSnapshot) {
+            this.sendToConn(
+              conn,
+              this.makePacket({
+                type: 'player_state',
+                snapshot: { ...this.localSnapshot, isHost: true },
+              })
+            );
+          }
+          // Also relay existing remote peers to the newcomer
+          for (const rp of this.remotePeers.values()) {
+            this.sendToConn(conn, this.makePacket({ type: 'player_state', snapshot: rp }));
+          }
+          this.emitState();
+        });
+
+        conn.on('data', (raw) => {
+          const pkt = raw as WirePacket;
+          if (!pkt || typeof pkt !== 'object' || !pkt.pid) return;
+          this.handleIncomingPacket(pkt, conn.peer);
+        });
+
+        conn.on('close', () => {
+          this.hostConnections.delete(conn.peer);
+          this.emitState();
+        });
+
+        conn.on('error', () => {
+          this.hostConnections.delete(conn.peer);
+          this.emitState();
+        });
+      });
+
+      peer.on('error', (err) => {
+        if (this.peer !== peer) return;
+        // If WebRTC signaling is blocked/offline, keep local BroadcastChannel active so 2-tab play still works!
+        if (this.localChannel) {
+          this.status = 'connected';
+          this.transport = 'local_tab';
+          this.errorText = `WebRTC signaling unreachable (${err.type}) — Local Tab Co-op active.`;
+          this.pushSystemChat('ℹ️ Running in Local Browser Tab Co-op mode.');
+        } else {
+          this.status = 'error';
+          this.errorText = `Connection error: ${err.type}`;
+        }
+        this.emitState();
+      });
+    } catch {
+      this.status = 'connected';
+      this.transport = 'local_tab';
+      this.emitState();
+    }
+  }
+
+  public joinParty(rawCode: string): void {
+    const code = sanitizeRoomCode(rawCode);
+    if (!code) return;
+
+    this.leaveParty(false);
+    this.roomCode = code;
+    this.role = 'guest';
+    this.mode = 'p2p';
+    this.status = 'connecting';
+    this.transport = 'none';
+    this.errorText = undefined;
+    this.pushSystemChat(`Connecting to Party Room "${code}"…`);
+    this.emitState();
+
+    // 1. Same-browser BroadcastChannel bridge (instant connect if testing in 2 tabs!)
+    this.openLocalChannel(code);
+
+    // 2. Free WebRTC PeerJS Guest connection to Host Peer ID
+    try {
+      const peer = new Peer({
+        debug: 0,
+        config: {
+          iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+          ],
+        },
+      });
+      this.peer = peer;
+
+      peer.on('open', () => {
+        if (this.peer !== peer) return;
+        const conn = peer.connect(`${PEER_PREFIX}${code.toLowerCase()}`, { reliable: true });
+        this.guestConn = conn;
+
+        conn.on('open', () => {
+          if (this.guestConn !== conn) return;
+          this.status = 'connected';
+          this.transport = 'webrtc';
+          this.errorText = undefined;
+          this.pushSystemChat(`🟢 Joined Party "${code}" via P2P WebRTC!`);
+          if (this.localSnapshot) {
+            this.sendToConn(
+              conn,
+              this.makePacket({ type: 'player_state', snapshot: { ...this.localSnapshot, isHost: false } })
+            );
+          }
+          this.emitState();
+        });
+
+        conn.on('data', (raw) => {
+          const pkt = raw as WirePacket;
+          if (!pkt || typeof pkt !== 'object' || !pkt.pid) return;
+          this.handleIncomingPacket(pkt);
+        });
+
+        conn.on('close', () => {
+          if (this.guestConn !== conn) return;
+          this.guestConn = null;
+          if (this.transport === 'webrtc') {
+            this.pushSystemChat('⚠️ Party Host disconnected.');
+            this.status = 'error';
+            this.errorText = 'Party Host disconnected.';
+            this.emitState();
+          }
+        });
+
+        conn.on('error', () => {
+          if (this.guestConn !== conn) return;
+          if (this.transport !== 'local_tab') {
+            this.status = 'error';
+            this.errorText = `Could not reach Party "${code}". Make sure the Host has the game open!`;
+            this.emitState();
+          }
+        });
+      });
+
+      peer.on('error', (err) => {
+        if (this.peer !== peer) return;
+        if (this.transport !== 'local_tab') {
+          this.status = 'error';
+          this.errorText =
+            err.type === 'peer-unavailable'
+              ? `Party "${code}" not found — check the code or ask your friend to Host first!`
+              : `Connection error: ${err.type}`;
+          this.emitState();
+        }
+      });
+    } catch {
+      // Fallback to local BroadcastChannel if available
+    }
+  }
+
+  public leaveParty(emit = true): void {
+    if (this.role !== 'solo' && this.localSnapshot) {
+      this.broadcastWire(
+        this.makePacket({
+          type: 'player_leave',
+          name: this.localSnapshot.appearance.name,
+        })
+      );
+    }
+
+    for (const conn of this.hostConnections.values()) {
+      try {
+        conn.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.hostConnections.clear();
+
+    if (this.guestConn) {
+      try {
+        this.guestConn.close();
+      } catch {
+        // ignore
+      }
+      this.guestConn = null;
+    }
+
+    if (this.peer) {
+      try {
+        this.peer.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    }
+
+    if (this.localChannel) {
+      try {
+        this.localChannel.close();
+      } catch {
+        // ignore
+      }
+      this.localChannel = null;
+    }
+
+    this.remotePeers.clear();
+    this.role = 'solo';
+    this.mode = 'solo';
+    this.status = 'idle';
+    this.transport = 'none';
+    this.roomCode = '';
+    this.errorText = undefined;
+
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {
+      // ignore
+    }
+
+    if (emit) {
+      this.pushSystemChat('Returned to Solo play.');
+      this.emitState();
+    }
+  }
+
+  public destroy(): void {
+    if (this.pruneInterval !== null) {
+      clearInterval(this.pruneInterval);
+      this.pruneInterval = null;
+    }
+    this.leaveParty(false);
+  }
+
+  // ================= PARTY SETTINGS & CHAT =================
+
+  public updateSettings(partial: Partial<PartySettings>): void {
+    if (this.role !== 'host') return;
+    this.settings = { ...this.settings, ...partial };
+    this.broadcastWire(this.makePacket({ type: 'party_settings', settings: this.settings }));
+    this.pushSystemChat(
+      `Party Rules: Share EXP ${this.settings.shareExp ? 'ON' : 'OFF'} • Share Money ${
+        this.settings.shareMoney ? 'ON' : 'OFF'
+      }`
+    );
+    this.emitState();
+  }
+
+  public sendChatMessage(text: string, senderName: string, senderEmblem: string): void {
+    const clean = text.trim().slice(0, 140);
+    if (!clean) return;
+    const msg: PartyChatMessage = {
+      id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      senderName,
+      senderEmblem,
+      text: clean,
+      timestamp: Date.now(),
+    };
+    this.chatHistory.push(msg);
+    if (this.chatHistory.length > 40) this.chatHistory.shift();
+
+    if (this.localSnapshot) {
+      this.localSnapshot.chatText = clean;
+      this.localSnapshot.chatUntil = Date.now() + 5500;
+    }
+
+    if (this.role !== 'solo') {
+      this.broadcastWire(this.makePacket({ type: 'party_chat', message: msg }));
+    }
+    this.emitState();
+  }
+
+  // ================= NETWORK ADAPTER GAMEPLAY BROADCASTS =================
+
+  public broadcastPlayerState(snapshot: RemotePlayerSnapshot): void {
+    const tagged: RemotePlayerSnapshot = {
+      ...snapshot,
+      id: this.localSessionId,
+      isHost: this.role === 'host',
+      chatText:
+        this.localSnapshot?.chatUntil && Date.now() < this.localSnapshot.chatUntil
+          ? this.localSnapshot.chatText
+          : undefined,
+      chatUntil: this.localSnapshot?.chatUntil,
+      lastSeen: Date.now(),
+    };
+    this.localSnapshot = tagged;
+
+    if (this.role === 'solo') return;
+    const now = performance.now();
+    // Smooth ~16 Hz network sync (lightweight on WebRTC DataChannels!)
+    if (now - this.lastStateBroadcast < 62) return;
+    this.lastStateBroadcast = now;
+
+    this.broadcastWire(this.makePacket({ type: 'player_state', snapshot: tagged }));
+  }
+
+  public broadcastPartyExp(
+    mapId: string,
+    amount: number,
+    sourceName: string,
+    monsterName: string
+  ): void {
+    if (!this.isPartyActive() || !this.settings.shareExp || amount <= 0) return;
+    this.broadcastWire(
+      this.makePacket({ type: 'party_exp', mapId, amount, sourceName, monsterName })
+    );
+  }
+
+  public broadcastPartyMoney(mapId: string, copperAmount: number, sourceName: string): void {
+    if (!this.isPartyActive() || !this.settings.shareMoney || copperAmount <= 0) return;
+    this.broadcastWire(
+      this.makePacket({ type: 'party_money', mapId, copperAmount, sourceName })
+    );
+  }
+
+  public broadcastMonsterHit(
+    mapId: string,
+    zoneIndex: number,
+    kind: MonsterKind,
+    mx: number,
+    my: number,
+    dmg: number,
+    isCrit: boolean
+  ): void {
+    if (!this.isPartyActive()) return;
+    this.broadcastWire(
+      this.makePacket({ type: 'monster_hit', mapId, zoneIndex, kind, mx, my, dmg, isCrit })
+    );
+  }
+
+  public broadcastSkillVfx(
+    mapId: string,
+    x: number,
+    y: number,
+    kind: VisualEffect['kind'],
+    color: string,
+    facing: 1 | -1,
+    scale: number
+  ): void {
+    if (!this.isPartyActive()) return;
+    this.broadcastWire(
+      this.makePacket({ type: 'skill_vfx', mapId, x, y, kind, color, facing, scale })
+    );
+  }
+
+  public broadcastStoryEvent(mapId: string, eventKey: string, triggeredBy: string): void {
+    if (!this.isPartyActive()) return;
+    this.broadcastWire(
+      this.makePacket({ type: 'story_event', mapId, eventKey, triggeredBy })
+    );
+  }
+
+  // ================= INTERNAL TRANSPORT & RELAY =================
+
+  private openLocalChannel(code: string): void {
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+      const ch = new BroadcastChannel(`aethelia_local_party_${code.toLowerCase()}`);
+      this.localChannel = ch;
+      ch.onmessage = (ev) => {
+        const pkt = ev.data as WirePacket;
+        if (!pkt || typeof pkt !== 'object' || !pkt.pid) return;
+        if (pkt.senderId === this.localSessionId) return;
+        // If another local tab answered us, mark connected cleanly!
+        if (this.status !== 'connected') {
+          this.status = 'connected';
+          this.transport = this.transport === 'webrtc' ? 'webrtc' : 'local_tab';
+          this.errorText = undefined;
+          this.pushSystemChat(`🟢 Connected to Party "${code}" (Local Tab Co-op)!`);
+          this.emitState();
+        }
+        this.handleIncomingPacket(pkt);
+      };
+    } catch {
+      // ignore if BroadcastChannel blocked
+    }
+  }
+
+  private makePacket(payload: WirePayload): WirePacket {
+    this.packetSeq++;
+    return {
+      ...payload,
+      pid: `${this.localSessionId}_${this.packetSeq}`,
+      senderId: this.localSessionId,
+    } as WirePacket;
+  }
+
+  private broadcastWire(pkt: WirePacket, excludePeerId?: string): void {
+    if (this.role === 'host') {
+      for (const [peerId, conn] of this.hostConnections.entries()) {
+        if (peerId === excludePeerId) continue;
+        this.sendToConn(conn, pkt);
+      }
+    } else if (this.role === 'guest' && this.guestConn) {
+      this.sendToConn(this.guestConn, pkt);
+    }
+
+    if (this.localChannel && !excludePeerId) {
+      try {
+        this.localChannel.postMessage(pkt);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private sendToConn(conn: DataConnection, pkt: WirePacket): void {
+    if (!conn.open) return;
+    try {
+      conn.send(pkt);
+    } catch {
+      // ignore transient send errors
+    }
+  }
+
+  private handleIncomingPacket(pkt: WirePacket, fromPeerId?: string): void {
+    if (pkt.senderId === this.localSessionId) return;
+    if (this.seenPacketIds.has(pkt.pid)) return;
+    this.seenPacketIds.add(pkt.pid);
+    if (this.seenPacketIds.size > 600) {
+      // Keep dedupe set compact
+      const iter = this.seenPacketIds.values();
+      for (let i = 0; i < 200; i++) {
+        const v = iter.next().value;
+        if (v) this.seenPacketIds.delete(v);
+      }
+    }
+
+    // Star topology relay: Host forwards incoming guest packets to all OTHER connected guests!
+    if (this.role === 'host' && fromPeerId) {
+      this.broadcastWire(pkt, fromPeerId);
+    }
+
+    switch (pkt.type) {
+      case 'player_state': {
+        const isNew = !this.remotePeers.has(pkt.snapshot.id);
+        this.remotePeers.set(pkt.snapshot.id, {
+          ...pkt.snapshot,
+          lastSeen: Date.now(),
+        });
+        if (isNew) {
+          this.pushSystemChat(`🤝 ${pkt.snapshot.appearance.name} joined the Party!`);
+          if (this.role === 'host') {
+            this.broadcastWire(this.makePacket({ type: 'party_settings', settings: this.settings }));
+          }
+          this.emitState();
+        }
+        break;
+      }
+      case 'player_leave': {
+        this.remotePeers.delete(pkt.senderId);
+        this.pushSystemChat(`👋 ${pkt.name} left the Party.`);
+        this.emitState();
+        break;
+      }
+      case 'party_settings': {
+        this.settings = { ...pkt.settings };
+        this.emitState();
+        break;
+      }
+      case 'party_chat': {
+        this.chatHistory.push(pkt.message);
+        if (this.chatHistory.length > 40) this.chatHistory.shift();
+        const sender = this.remotePeers.get(pkt.senderId);
+        if (sender) {
+          sender.chatText = pkt.message.text;
+          sender.chatUntil = Date.now() + 5500;
+        }
+        this.emitState();
+        break;
+      }
+      case 'party_exp': {
+        this.handlers.onReceivePartyExp?.(pkt.mapId, pkt.amount, pkt.sourceName, pkt.monsterName);
+        break;
+      }
+      case 'party_money': {
+        this.handlers.onReceivePartyMoney?.(pkt.mapId, pkt.copperAmount, pkt.sourceName);
+        break;
+      }
+      case 'monster_hit': {
+        this.handlers.onReceiveMonsterHit?.(
+          pkt.mapId,
+          pkt.zoneIndex,
+          pkt.kind,
+          pkt.mx,
+          pkt.my,
+          pkt.dmg,
+          pkt.isCrit
+        );
+        break;
+      }
+      case 'skill_vfx': {
+        this.handlers.onReceiveSkillVfx?.(
+          pkt.mapId,
+          pkt.x,
+          pkt.y,
+          pkt.kind,
+          pkt.color,
+          pkt.facing,
+          pkt.scale
+        );
+        break;
+      }
+      case 'story_event': {
+        this.handlers.onReceiveStoryEvent?.(pkt.mapId, pkt.eventKey, pkt.triggeredBy);
+        break;
+      }
+    }
+  }
+
+  private pruneStalePeers(): void {
+    if (this.remotePeers.size === 0) return;
+    const now = Date.now();
+    let changed = false;
+    for (const [id, peer] of this.remotePeers.entries()) {
+      if (now - (peer.lastSeen ?? 0) > STALE_PEER_MS) {
+        this.remotePeers.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) this.emitState();
+  }
+
+  private pushSystemChat(text: string): void {
+    this.chatHistory.push({
+      id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      senderName: 'Party',
+      senderEmblem: '🤝',
+      text,
+      timestamp: Date.now(),
+      system: true,
+    });
+    if (this.chatHistory.length > 40) this.chatHistory.shift();
+  }
+
+  private emitState(): void {
+    this.handlers.onPartyStateChanged?.(this.getStateSnapshot());
+  }
+}
