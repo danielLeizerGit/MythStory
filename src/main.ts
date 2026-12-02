@@ -89,6 +89,11 @@ const dbgMonsterList = document.getElementById('dbg-monster-list')!;
 const partyHud = document.getElementById('party-hud')!;
 const partyBadge = document.getElementById('party-badge')!;
 const inviteBanner = document.getElementById('invite-banner')!;
+const mapleChatBox = document.getElementById('maple-chat-box')!;
+const mcLog = document.getElementById('mc-log')!;
+const mcInput = document.getElementById('mc-input') as HTMLInputElement;
+const mcChanPill = document.getElementById('mc-chan-pill')!;
+const mcToggleBtn = document.getElementById('mc-toggle-btn')!;
 
 let engine: GameEngine | null = null;
 let minimapRaf = 0;
@@ -117,7 +122,49 @@ const coopNetwork = new CoopPartyNetwork({
     engine?.receiveRemoteSkillVfx(mapId, x, y, kind, color, facing, scale),
   onReceiveStoryEvent: (mapId, eventKey, triggeredBy) =>
     engine?.receiveRemoteStoryEvent(mapId, eventKey, triggeredBy),
+  onReceiveEnvSync: (env) => engine?.receiveHostEnvSync(env),
+  onReceiveLightning: () => engine?.receiveHostLightning(),
+  onReceiveMonstersSync: (mapId, monsters) => engine?.receiveHostMonstersSync(mapId, monsters),
+  onReceiveHostProgress: (stage) => engine?.receiveHostProgress(stage),
+  onHostPeerJoined: () => engine?.pushHostWorldSyncNow(),
 });
+
+function sendLiveChatMessage(rawText: string): void {
+  if (!engine) return;
+  const clean = rawText.trim();
+  if (!clean) return;
+  const f = FAITHS[engine.character.faith] ?? FAITHS.greek;
+  engine.showLocalChatBubble(clean);
+  coopNetwork.sendChatMessage(clean, engine.character.appearance.name, f.emblem);
+}
+
+function escapeChatHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function renderMapleChatBox(state: PartyStateSnapshot): void {
+  const isInParty = state.role !== 'solo';
+  mcChanPill.textContent = isInParty ? 'Party' : 'All';
+  mcChanPill.classList.toggle('party', isInParty);
+
+  if (state.chat.length === 0) {
+    mcLog.innerHTML = `<div class="mc-line sys">💬 Press <b>[Enter]</b> anytime to type & chat like MapleStory!</div>`;
+  } else {
+    mcLog.innerHTML = state.chat
+      .slice(-24)
+      .map((c) =>
+        c.system
+          ? `<div class="mc-line sys">${escapeChatHtml(c.text)}</div>`
+          : `<div class="mc-line"><span class="mc-tag">[${isInParty ? 'Party' : 'Say'}]</span> <b>${c.senderEmblem} ${escapeChatHtml(c.senderName)}:</b> ${escapeChatHtml(c.text)}</div>`
+      )
+      .join('');
+  }
+  mcLog.scrollTop = mcLog.scrollHeight;
+}
 
 function getPartyModalActions() {
   return {
@@ -126,11 +173,7 @@ function getPartyModalActions() {
     onLeaveParty: () => coopNetwork.leaveParty(),
     onUpdateSettings: (partial: Partial<PartyStateSnapshot['settings']>) =>
       coopNetwork.updateSettings(partial),
-    onSendChat: (text: string) => {
-      if (!engine) return;
-      const f = FAITHS[engine.character.faith] ?? FAITHS.greek;
-      coopNetwork.sendChatMessage(text, engine.character.appearance.name, f.emblem);
-    },
+    onSendChat: (text: string) => sendLiveChatMessage(text),
     onWarpToMap: (mapId: string, x: number, y: number) => {
       if (!engine) return;
       engine.loadMap(mapId, x, y, true);
@@ -141,6 +184,7 @@ function getPartyModalActions() {
 }
 
 function renderPartyHudAndModal(state: PartyStateSnapshot): void {
+  renderMapleChatBox(state);
   const isInParty = state.role !== 'solo';
   if (isInParty) {
     partyBadge.textContent = String(state.members.length);
@@ -396,9 +440,16 @@ function updateHud(
   envWeatherSub.textContent = wMeta.mythicTitle;
 
   const globalMods = getGlobalEnvModifiers(env);
-  envBadges.innerHTML = globalMods.summaryBadges
-    .map((b) => `<span class="env-buff-tag">${b}</span>`)
-    .join('');
+  const syncBadge = coopNetwork.isPartyHost()
+    ? `<span class="env-buff-tag host-sync">👑 World Leader (Syncing Party)</span>`
+    : coopNetwork.isPartyGuest()
+    ? `<span class="env-buff-tag guest-sync">👑 Synced to Party Leader</span>`
+    : '';
+  envBadges.innerHTML =
+    syncBadge +
+    globalMods.summaryBadges
+      .map((b) => `<span class="env-buff-tag">${b}</span>`)
+      .join('');
 
   // Update Weather Warning Banner
   if (env.pendingWarning) {
@@ -615,6 +666,7 @@ function startGameWithCharacter(character: CharacterSave): void {
     coopNetwork
   );
   engine.start();
+  renderMapleChatBox(coopNetwork.getStateSnapshot());
 
   // Auto-join friend's Party Room if user opened a ?room=CODE invite link!
   if (pendingInviteRoom) {
@@ -752,12 +804,43 @@ document.getElementById('btn-logout')?.addEventListener('click', () => {
   loginFlow.show('select');
 });
 
-// Global hotkeys for HUD modals
+// Classic MapleStory In-Game Chat Box wiring!
+const submitMapleChat = () => {
+  const txt = mcInput.value.trim();
+  if (txt) {
+    sendLiveChatMessage(txt);
+    mcInput.value = '';
+  }
+  mcInput.blur();
+};
+
+document.getElementById('mc-send-btn')?.addEventListener('click', submitMapleChat);
+mcToggleBtn.addEventListener('click', () => {
+  mapleChatBox.classList.toggle('collapsed');
+  mcToggleBtn.textContent = mapleChatBox.classList.contains('collapsed') ? '▴' : '▾';
+});
+mcInput.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitMapleChat();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    mcInput.blur();
+  }
+});
+
+// Global hotkeys for HUD modals & Live MapleStory Chat [Enter]
 window.addEventListener('keydown', (e) => {
   if (!engine) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
   if (e.code === 'Escape' && activeModal !== 'none') {
     closeModal();
+  } else if (e.code === 'Enter' && activeModal === 'none') {
+    e.preventDefault();
+    mapleChatBox.classList.remove('collapsed');
+    mcToggleBtn.textContent = '▾';
+    mcInput.focus();
   } else if (e.code === 'F9') {
     e.preventDefault();
     toggleDebugPanel();

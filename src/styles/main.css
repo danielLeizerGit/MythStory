@@ -2890,3 +2890,137 @@ body,
   border-radius: 9px;
   padding: 7px 10px;
 }
+
+/* ================= CLASSIC MAPLESTORY LIVE IN-GAME CHAT BOX ================= */
+.maple-chat-box {
+  position: absolute;
+  left: 14px;
+  bottom: 92px;
+  width: min(390px, 44vw);
+  z-index: 16;
+  background: rgba(14, 21, 34, 0.84);
+  border: 1.8px solid rgba(242, 193, 78, 0.65);
+  border-radius: 11px;
+  overflow: hidden;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(4px);
+}
+
+.maple-chat-box.collapsed .mc-log {
+  display: none;
+}
+
+.mc-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 4px 10px;
+  background: rgba(26, 38, 60, 0.9);
+  border-bottom: 1px solid rgba(255, 226, 122, 0.25);
+  font-size: 11px;
+  font-weight: 900;
+  color: #ffe27a;
+}
+
+.mc-toggle-btn {
+  background: transparent;
+  border: none;
+  color: #ffe27a;
+  font-size: 13px;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.mc-log {
+  height: 112px;
+  overflow-y: auto;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mc-line {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f8ff;
+  line-height: 1.3;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  word-break: break-word;
+}
+
+.mc-line.sys {
+  color: #ffe48a;
+  font-size: 11px;
+}
+
+.mc-tag {
+  color: #6ce2ff;
+  font-weight: 900;
+}
+
+.mc-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  background: rgba(10, 15, 25, 0.92);
+  border-top: 1px solid rgba(120, 165, 210, 0.25);
+}
+
+.mc-chan-pill {
+  font-size: 10px;
+  font-weight: 900;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: #334663;
+  color: #dbeafe;
+  white-space: nowrap;
+}
+
+.mc-chan-pill.party {
+  background: #1d7a46;
+  color: #e6ffef;
+}
+
+.mc-input {
+  flex: 1;
+  min-width: 0;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1.4px solid rgba(155, 190, 225, 0.35);
+  border-radius: 7px;
+  padding: 4px 8px;
+  color: #ffffff;
+  font-family: 'Nunito', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  outline: none;
+}
+
+.mc-input:focus {
+  border-color: #ffd147;
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mc-send-btn {
+  background: linear-gradient(180deg, #ffe27a, #d98a1c);
+  color: #2b1804;
+  border: 1.4px solid #1c1206;
+  border-radius: 7px;
+  padding: 4px 9px;
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+}
+
+.env-buff-tag.host-sync {
+  background: rgba(255, 215, 70, 0.26);
+  border-color: rgba(255, 215, 70, 0.8);
+  color: #fff2a6;
+}
+
+.env-buff-tag.guest-sync {
+  background: rgba(74, 212, 255, 0.22);
+  border-color: rgba(74, 212, 255, 0.75);
+  color: #b5f2ff;
+}

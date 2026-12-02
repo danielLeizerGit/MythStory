@@ -50,6 +50,7 @@ import {
   Projectile,
   RemotePlayerSnapshot,
   SkillDef,
+  SyncedMonsterSnapshot,
   TimePhase,
   VisualEffect,
   WeatherType,
@@ -84,6 +85,12 @@ class LocalSoloAdapter implements NetworkAdapter {
   isPartyActive(): boolean {
     return false;
   }
+  isPartyHost(): boolean {
+    return false;
+  }
+  isPartyGuest(): boolean {
+    return false;
+  }
   getPartySettings(): PartySettings {
     return { shareExp: true, shareMoney: true };
   }
@@ -92,6 +99,10 @@ class LocalSoloAdapter implements NetworkAdapter {
   broadcastMonsterHit(): void {}
   broadcastSkillVfx(): void {}
   broadcastStoryEvent(): void {}
+  broadcastEnvSync(): void {}
+  broadcastLightning(): void {}
+  broadcastMonstersSync(): void {}
+  broadcastHostProgress(): void {}
 }
 
 interface AmbientParticle {
@@ -189,6 +200,10 @@ export class GameEngine {
   private lastTime = 0;
   private worldTime = 0;
   private hudSyncAccum = 0;
+  private hostEnvSyncAccum = 0;
+  private hostMonstersSyncAccum = 0;
+  private localChatText = '';
+  private localChatUntil = 0;
 
   // Cached background images
   private bgCache = new Map<string, HTMLImageElement>();
@@ -248,11 +263,13 @@ export class GameEngine {
       (phase) => this.handlePhaseChanged(phase),
       (weather) => this.handleWeatherChanged(weather)
     );
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
   public stepWeather(): void {
     this.envSystem.stepWeather((weather) => this.handleWeatherChanged(weather));
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
@@ -264,16 +281,19 @@ export class GameEngine {
       (phase) => this.handlePhaseChanged(phase),
       (weather) => this.handleWeatherChanged(weather)
     );
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
   public setDebugClockSpeed(mult: number): void {
     this.envSystem.setSpeedMultiplier(mult);
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
   public setDebugWeather(weather: WeatherType): void {
     this.envSystem.setWeatherImmediate(weather, (w) => this.handleWeatherChanged(w));
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
@@ -281,11 +301,13 @@ export class GameEngine {
     this.envSystem.triggerWeatherWarning(weather, seconds, (warning) => {
       soundEngine.playWarningHorn(warning.severity === 'severe');
     });
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
   public clearDebugWeatherWarning(): void {
     this.envSystem.clearWeatherWarning();
+    this.pushHostWorldSyncNow();
     this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
   }
 
@@ -293,7 +315,95 @@ export class GameEngine {
     this.envSystem.triggerLightningNow(() => {
       soundEngine.playThunder();
       this.triggerShake(0.24, 4.2);
+      this.network.broadcastLightning();
     });
+  }
+
+  public showLocalChatBubble(text: string): void {
+    this.localChatText = text.trim().slice(0, 80);
+    this.localChatUntil = Date.now() + 5500;
+  }
+
+  /** Pushes Host's authoritative Clock, Weather, Warning, Flood Stage & Map Monsters to all Party Guests! */
+  public pushHostWorldSyncNow(): void {
+    if (!this.network.isPartyHost()) return;
+    this.network.broadcastEnvSync(this.envSystem.state);
+    this.network.broadcastHostProgress(this.character.floodStageUnlocked ?? 1);
+    if (this.network.getSameMapPartyCount(this.currentMap.id) >= 2) {
+      this.broadcastCurrentMonstersToParty();
+    }
+  }
+
+  private broadcastCurrentMonstersToParty(): void {
+    const snaps: SyncedMonsterSnapshot[] = this.monsters.map((m) => ({
+      kind: m.kind,
+      zoneIndex: m.zoneIndex,
+      x: Math.round(m.x),
+      y: Math.round(m.y),
+      facing: m.facing,
+      hp: m.hp,
+      maxHp: m.maxHp,
+      state: m.state,
+    }));
+    this.network.broadcastMonstersSync(this.currentMap.id, snaps);
+  }
+
+  public receiveHostEnvSync(hostEnv: EnvironmentState): void {
+    this.envSystem.applyHostSync(
+      hostEnv,
+      (phase) => this.handlePhaseChanged(phase),
+      (weather) => this.handleWeatherChanged(weather),
+      (warning) => soundEngine.playWarningHorn(warning.severity === 'severe')
+    );
+    this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
+  }
+
+  public receiveHostLightning(): void {
+    this.envSystem.triggerLightningNow(() => {
+      soundEngine.playThunder();
+      this.triggerShake(0.22, 3.8);
+    });
+  }
+
+  public receiveHostMonstersSync(mapId: string, snaps: SyncedMonsterSnapshot[]): void {
+    if (mapId !== this.currentMap.id) return;
+    // Match each synced Host monster snapshot cleanly by zoneIndex + kind order
+    const used = new Set<number>();
+    for (const sn of snaps) {
+      let matchIdx = -1;
+      for (let i = 0; i < this.monsters.length; i++) {
+        if (used.has(i)) continue;
+        const m = this.monsters[i];
+        if (m.zoneIndex === sn.zoneIndex && m.kind === sn.kind) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx >= 0) {
+        used.add(matchIdx);
+        const m = this.monsters[matchIdx];
+        // Smooth blend position so movement stays buttery at 60 FPS!
+        if (Math.abs(sn.x - m.x) > 160 || Math.abs(sn.y - m.y) > 160) {
+          m.x = sn.x;
+          m.y = sn.y;
+        } else {
+          m.x += (sn.x - m.x) * 0.45;
+          m.y += (sn.y - m.y) * 0.45;
+        }
+        m.facing = sn.facing;
+        m.hp = sn.hp;
+        m.maxHp = sn.maxHp;
+        m.state = sn.state;
+      }
+    }
+  }
+
+  public receiveHostProgress(floodStageUnlocked: number): void {
+    const cur = this.character.floodStageUnlocked ?? 1;
+    if (floodStageUnlocked > cur) {
+      this.character.floodStageUnlocked = floodStageUnlocked;
+      this.saveProgress();
+    }
   }
 
   public debugGrantLevel(): void {
@@ -918,7 +1028,7 @@ export class GameEngine {
       }
     }
 
-    if (code === 'KeyF' || code === 'Enter') {
+    if (code === 'KeyF') {
       const trig = this.findNearbyEventTrigger();
       if (trig) {
         this.activateWorldEventTrigger(trig);
@@ -1988,22 +2098,49 @@ export class GameEngine {
       if (this.cooldowns[k] > 0) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
     }
 
-    // Advance Day/Night & Weather Cycles (with automatic pre-weather warnings!)
+    // Advance Day/Night & Weather Cycles (Guests follow Party Leader Host authoritatively!)
     if (!this.paused) {
+      const isPartyGuest = this.network.isPartyGuest();
       this.envSystem.update(
         dt,
         this.currentMap,
-        (phase) => this.handlePhaseChanged(phase),
-        (weather) => this.handleWeatherChanged(weather),
+        (phase) => {
+          this.handlePhaseChanged(phase);
+          if (this.network.isPartyHost()) this.network.broadcastEnvSync(this.envSystem.state);
+        },
+        (weather) => {
+          this.handleWeatherChanged(weather);
+          if (this.network.isPartyHost()) this.network.broadcastEnvSync(this.envSystem.state);
+        },
         () => {
           soundEngine.playThunder();
           this.triggerShake(0.22, 3.5);
+          if (this.network.isPartyHost()) this.network.broadcastLightning();
         },
         (warning) => {
           soundEngine.playWarningHorn(warning.severity === 'severe');
-        }
+          if (this.network.isPartyHost()) this.network.broadcastEnvSync(this.envSystem.state);
+        },
+        isPartyGuest
       );
       this.updateWeatherParticles(dt);
+
+      // Host authoritative periodic sync of Clock/Weather (~1.5s) and Map Monsters (~0.35s)
+      if (this.network.isPartyHost()) {
+        this.hostEnvSyncAccum += dt;
+        if (this.hostEnvSyncAccum >= 1.5) {
+          this.hostEnvSyncAccum = 0;
+          this.network.broadcastEnvSync(this.envSystem.state);
+        }
+        this.hostMonstersSyncAccum += dt;
+        if (
+          this.hostMonstersSyncAccum >= 0.35 &&
+          this.network.getSameMapPartyCount(this.currentMap.id) >= 2
+        ) {
+          this.hostMonstersSyncAccum = 0;
+          this.broadcastCurrentMonstersToParty();
+        }
+      }
     }
 
     const envMod = getGlobalEnvModifiers(this.envSystem.state);
@@ -2569,6 +2706,9 @@ export class GameEngine {
       titleBadge: `${FAITHS[this.character.faith]?.emblem ?? ''} ${FAITHS[this.character.faith]?.name ?? 'Devotee'}`,
       level: this.character.level,
     });
+    if (this.localChatText && Date.now() < this.localChatUntil) {
+      this.drawChatBubble(ctx, this.px, this.py - 98, this.localChatText);
+    }
 
     // 13. Projectiles & Skill VFX
     this.renderProjectiles(ctx);

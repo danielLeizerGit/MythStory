@@ -318,7 +318,8 @@ export class EnvironmentSystem {
     onPhaseChange: (phase: TimePhase) => void,
     onWeatherChange: (weather: WeatherType) => void,
     onLightning: () => void,
-    onWarningStarted?: (warning: WeatherWarning) => void
+    onWarningStarted?: (warning: WeatherWarning) => void,
+    guestSynced = false
   ): void {
     // Advance mythic clock (respecting debug speedMultiplier: 0 = paused, 1x..60x)
     const prevHour = this.state.hour;
@@ -327,6 +328,24 @@ export class EnvironmentSystem {
       this.state.dayCount += Math.floor(nextHour / 24);
     }
     this.state.hour = nextHour % 24;
+
+    // Smooth weather intensity blend & lightning flash fade
+    const targetIntensity = this.state.weather === 'clear' ? 0 : 1;
+    this.state.weatherIntensity += (targetIntensity - this.state.weatherIntensity) * Math.min(1, dt * 1.4);
+    if (this.state.lightningFlash > 0) {
+      this.state.lightningFlash = Math.max(0, this.state.lightningFlash - dt * 2.8);
+    }
+
+    // If Guest in a Party, let the Party Leader (Host) drive phase/weather/warning/lightning authoritatively!
+    if (guestSynced) {
+      if (this.state.pendingWarning) {
+        this.state.pendingWarning.secondsRemaining = Math.max(
+          0,
+          this.state.pendingWarning.secondsRemaining - dt
+        );
+      }
+      return;
+    }
 
     const newPhase = getPhaseFromHour(this.state.hour);
     if (newPhase !== this.state.phase) {
@@ -340,10 +359,6 @@ export class EnvironmentSystem {
       }
       onPhaseChange(newPhase);
     }
-
-    // Smooth weather intensity blend
-    const targetIntensity = this.state.weather === 'clear' ? 0 : 1;
-    this.state.weatherIntensity += (targetIntensity - this.state.weatherIntensity) * Math.min(1, dt * 1.4);
 
     // Active Weather Warning countdown -> applies warned weather when countdown hits 0!
     if (this.state.pendingWarning) {
@@ -375,9 +390,6 @@ export class EnvironmentSystem {
     }
 
     // Lightning pulse during Thunderstorm
-    if (this.state.lightningFlash > 0) {
-      this.state.lightningFlash = Math.max(0, this.state.lightningFlash - dt * 2.8);
-    }
     if (this.state.weather === 'storm') {
       this.nextLightningIn -= dt;
       if (this.nextLightningIn <= 0) {
@@ -385,6 +397,42 @@ export class EnvironmentSystem {
         this.nextLightningIn = 4.5 + Math.random() * 6.5;
         onLightning();
       }
+    }
+  }
+
+  /**
+   * Synchronizes this client's Mythic Clock, Day/Night Phase, Weather & Weather Warning
+   * directly to the Party Leader (Host) so every player shares the exact same world!
+   */
+  public applyHostSync(
+    hostEnv: EnvironmentState,
+    onPhaseChange: (phase: TimePhase) => void,
+    onWeatherChange: (weather: WeatherType) => void,
+    onWarningStarted?: (warning: WeatherWarning) => void
+  ): void {
+    const prevPhase = this.state.phase;
+    const prevWeather = this.state.weather;
+    const prevWarnTarget = this.state.pendingWarning?.targetWeather ?? null;
+
+    this.state.hour = hostEnv.hour;
+    this.state.dayCount = hostEnv.dayCount;
+    this.state.phase = hostEnv.phase;
+    this.state.weather = hostEnv.weather;
+    this.state.weatherTimer = hostEnv.weatherTimer;
+    this.state.speedMultiplier = hostEnv.speedMultiplier;
+    this.state.pendingWarning = hostEnv.pendingWarning ? { ...hostEnv.pendingWarning } : null;
+
+    if (hostEnv.phase !== prevPhase) {
+      onPhaseChange(hostEnv.phase);
+    }
+    if (hostEnv.weather !== prevWeather) {
+      onWeatherChange(hostEnv.weather);
+    }
+    if (
+      this.state.pendingWarning &&
+      this.state.pendingWarning.targetWeather !== prevWarnTarget
+    ) {
+      onWarningStarted?.(this.state.pendingWarning);
     }
   }
 

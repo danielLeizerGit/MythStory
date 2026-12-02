@@ -1,11 +1,13 @@
 import Peer, { DataConnection } from 'peerjs';
 import {
+  EnvironmentState,
   MonsterKind,
   NetworkAdapter,
   PartyChatMessage,
   PartySettings,
   PartyStateSnapshot,
   RemotePlayerSnapshot,
+  SyncedMonsterSnapshot,
   VisualEffect,
 } from '../types';
 
@@ -36,6 +38,11 @@ export interface CoopEventHandlers {
     scale: number
   ) => void;
   onReceiveStoryEvent?: (mapId: string, eventKey: string, triggeredBy: string) => void;
+  onReceiveEnvSync?: (env: EnvironmentState) => void;
+  onReceiveLightning?: () => void;
+  onReceiveMonstersSync?: (mapId: string, monsters: SyncedMonsterSnapshot[]) => void;
+  onReceiveHostProgress?: (floodStageUnlocked: number) => void;
+  onHostPeerJoined?: () => void;
 }
 
 type WirePacket =
@@ -111,6 +118,30 @@ type WirePacket =
       senderId: string;
       type: 'player_leave';
       name: string;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'world_env_sync';
+      env: EnvironmentState;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'env_lightning';
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'monsters_sync';
+      mapId: string;
+      monsters: SyncedMonsterSnapshot[];
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'host_progress';
+      floodStageUnlocked: number;
     };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
@@ -196,6 +227,14 @@ export class CoopPartyNetwork implements NetworkAdapter {
 
   public isPartyActive(): boolean {
     return this.role !== 'solo' && this.status === 'connected';
+  }
+
+  public isPartyHost(): boolean {
+    return this.role === 'host' && this.status === 'connected';
+  }
+
+  public isPartyGuest(): boolean {
+    return this.role === 'guest' && this.status === 'connected';
   }
 
   public getPartySettings(): PartySettings {
@@ -314,6 +353,8 @@ export class CoopPartyNetwork implements NetworkAdapter {
           for (const rp of this.remotePeers.values()) {
             this.sendToConn(conn, this.makePacket({ type: 'player_state', snapshot: rp }));
           }
+          // Let Host GameEngine push immediate authoritative Clock/Weather & World Progress sync!
+          this.handlers.onHostPeerJoined?.();
           this.emitState();
         });
 
@@ -645,6 +686,40 @@ export class CoopPartyNetwork implements NetworkAdapter {
     );
   }
 
+  /** Host-Authoritative World Clock, Day/Night, Weather & Warning Sync */
+  public broadcastEnvSync(env: EnvironmentState): void {
+    if (!this.isPartyHost()) return;
+    this.broadcastWire(
+      this.makePacket({
+        type: 'world_env_sync',
+        env: {
+          ...env,
+          pendingWarning: env.pendingWarning ? { ...env.pendingWarning } : null,
+        },
+      })
+    );
+  }
+
+  public broadcastLightning(): void {
+    if (!this.isPartyHost()) return;
+    this.broadcastWire(this.makePacket({ type: 'env_lightning' }));
+  }
+
+  public broadcastMonstersSync(mapId: string, monsters: SyncedMonsterSnapshot[]): void {
+    if (!this.isPartyHost()) return;
+    this.broadcastWire(this.makePacket({ type: 'monsters_sync', mapId, monsters }));
+  }
+
+  public broadcastHostProgress(floodStageUnlocked: number): void {
+    if (!this.isPartyHost()) return;
+    this.broadcastWire(this.makePacket({ type: 'host_progress', floodStageUnlocked }));
+  }
+
+  public addLocalNoticeToChat(text: string): void {
+    this.pushSystemChat(text);
+    this.emitState();
+  }
+
   // ================= INTERNAL TRANSPORT & RELAY =================
 
   private openLocalChannel(code: string): void {
@@ -737,6 +812,7 @@ export class CoopPartyNetwork implements NetworkAdapter {
           this.pushSystemChat(`🤝 ${pkt.snapshot.appearance.name} joined the Party!`);
           if (this.role === 'host') {
             this.broadcastWire(this.makePacket({ type: 'party_settings', settings: this.settings }));
+            this.handlers.onHostPeerJoined?.();
           }
           this.emitState();
         }
@@ -798,6 +874,30 @@ export class CoopPartyNetwork implements NetworkAdapter {
       }
       case 'story_event': {
         this.handlers.onReceiveStoryEvent?.(pkt.mapId, pkt.eventKey, pkt.triggeredBy);
+        break;
+      }
+      case 'world_env_sync': {
+        if (this.role === 'guest') {
+          this.handlers.onReceiveEnvSync?.(pkt.env);
+        }
+        break;
+      }
+      case 'env_lightning': {
+        if (this.role === 'guest') {
+          this.handlers.onReceiveLightning?.();
+        }
+        break;
+      }
+      case 'monsters_sync': {
+        if (this.role === 'guest') {
+          this.handlers.onReceiveMonstersSync?.(pkt.mapId, pkt.monsters);
+        }
+        break;
+      }
+      case 'host_progress': {
+        if (this.role === 'guest') {
+          this.handlers.onReceiveHostProgress?.(pkt.floodStageUnlocked);
+        }
         break;
       }
     }

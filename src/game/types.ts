@@ -689,12 +689,25 @@ export interface PartyStateSnapshot {
   chat: PartyChatMessage[];
 }
 
+export interface SyncedMonsterSnapshot {
+  kind: MonsterKind;
+  zoneIndex: number;
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  hp: number;
+  maxHp: number;
+  state: 'idle' | 'walk' | 'hurt' | 'dead';
+}
+
 export interface NetworkAdapter {
   mode: 'solo' | 'lan' | 'p2p';
   broadcastPlayerState(snapshot: RemotePlayerSnapshot): void;
   getRemotePlayers(mapId: string): RemotePlayerSnapshot[];
   getSameMapPartyCount(mapId: string): number;
   isPartyActive(): boolean;
+  isPartyHost(): boolean;
+  isPartyGuest(): boolean;
   getPartySettings(): PartySettings;
   broadcastPartyExp(mapId: string, amount: number, sourceName: string, monsterName: string): void;
   broadcastPartyMoney(mapId: string, copperAmount: number, sourceName: string): void;
@@ -717,4 +730,8 @@ export interface NetworkAdapter {
     scale: number
   ): void;
   broadcastStoryEvent(mapId: string, eventKey: string, triggeredBy: string): void;
+  broadcastEnvSync(env: EnvironmentState): void;
+  broadcastLightning(): void;
+  broadcastMonstersSync(mapId: string, monsters: SyncedMonsterSnapshot[]): void;
+  broadcastHostProgress(floodStageUnlocked: number): void;
 }
