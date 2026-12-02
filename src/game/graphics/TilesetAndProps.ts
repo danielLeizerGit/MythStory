@@ -698,6 +698,12 @@ export function drawMapProp(ctx: CanvasRenderingContext2D, prop: MapProp, time: 
     case 'olive_branch_tree':
       drawPaintedTree(ctx, '#4fa847', '#92e067', '#26692d', '#7d5a3b');
       break;
+    case 'sea_kelp':
+      drawSeaKelp(ctx, time, prop.variant ?? 0);
+      break;
+    case 'coral_arch':
+      drawCoralArch(ctx, time);
+      break;
   }
 
   ctx.restore();
@@ -2086,5 +2092,129 @@ export function drawCovenantRainbow(
     ctx.arc(cx, cy, baseR - i * 10, Math.PI * 1.06, Math.PI * 1.94);
     ctx.stroke();
   });
+  ctx.restore();
+}
+
+function drawSeaKelp(ctx: CanvasRenderingContext2D, time: number, variant: number): void {
+  const stalks = variant % 2 === 0 ? [-14, 0, 14] : [-10, 8];
+  stalks.forEach((sx, idx) => {
+    const h = 95 + ((idx * 29 + variant * 17) % 55);
+    const sway = Math.sin(time * 2.2 + idx * 1.3 + variant) * 14;
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 10;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.quadraticCurveTo(sx + sway * 0.6, -h * 0.5, sx + sway, -h);
+    ctx.stroke();
+
+    ctx.strokeStyle = idx % 2 === 0 ? '#1fa88b' : '#28c49e';
+    ctx.lineWidth = 5.5;
+    ctx.stroke();
+
+    // Glowing sea-frond buds
+    ctx.fillStyle = '#7bf5d8';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.5;
+    for (let fy = -26; fy > -h + 12; fy -= 26) {
+      const frac = Math.abs(fy) / h;
+      const fx = sx + sway * frac;
+      const side = (Math.floor(Math.abs(fy)) / 26) % 2 === 0 ? 1 : -1;
+      ctx.beginPath();
+      ctx.ellipse(fx + side * 8, fy, 9, 4.2, side * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  });
+}
+
+function drawCoralArch(ctx: CanvasRenderingContext2D, time: number): void {
+  // Ancient submerged cavern limestone archway with glowing bioluminescent corals!
+  ctx.fillStyle = '#336275';
+  ctx.beginPath();
+  ctx.moveTo(-98, 0);
+  ctx.lineTo(-92, -155);
+  ctx.quadraticCurveTo(-86, -210, 0, -212);
+  ctx.quadraticCurveTo(86, -210, 92, -155);
+  ctx.lineTo(98, 0);
+  ctx.lineTo(66, 0);
+  ctx.lineTo(62, -142);
+  ctx.quadraticCurveTo(56, -178, 0, -180);
+  ctx.quadraticCurveTo(-56, -178, -62, -142);
+  ctx.lineTo(-66, 0);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Glowing coral & turquoise crystals along the arch
+  const pulse = 0.72 + Math.sin(time * 3.5) * 0.28;
+  const spots: [number, number, string][] = [
+    [-76, -98, `rgba(255, 118, 148, ${pulse})`],
+    [76, -110, `rgba(98, 245, 232, ${pulse})`],
+    [0, -196, `rgba(110, 240, 255, ${pulse})`],
+  ];
+  for (const [cx, cy, col] of spots) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
+/**
+ * Renders the Underground Underwater Cavern ceiling silhouettes + deep ocean tint + Aqua-Road caustic rays!
+ */
+export function drawUnderwaterAtmosphere(
+  ctx: CanvasRenderingContext2D,
+  camX: number,
+  viewW: number,
+  viewH: number,
+  time: number
+): void {
+  ctx.save();
+
+  // 1. Deep turquoise-sapphire subterranean ocean veil
+  const depthGrad = ctx.createLinearGradient(0, 0, 0, viewH);
+  depthGrad.addColorStop(0, 'rgba(8, 52, 92, 0.34)');
+  depthGrad.addColorStop(0.5, 'rgba(14, 88, 128, 0.24)');
+  depthGrad.addColorStop(1, 'rgba(6, 36, 72, 0.42)');
+  ctx.fillStyle = depthGrad;
+  ctx.fillRect(0, 0, viewW, viewH);
+
+  // 2. Shimmering underwater Aqua-Road caustic light shafts swaying from the cavern ceiling!
+  ctx.globalCompositeOperation = 'screen';
+  const beams = [0.1, 0.28, 0.48, 0.68, 0.86];
+  beams.forEach((b, idx) => {
+    const sway = Math.sin(time * 1.15 + idx * 1.7) * 32;
+    const x = ((b * viewW - camX * 0.12 + viewW * 4) % (viewW + 240)) - 120 + sway;
+    const alpha = 0.08 + Math.sin(time * 1.8 + idx) * 0.03;
+    const g = ctx.createLinearGradient(x, 0, x + 130, viewH * 0.92);
+    g.addColorStop(0, `rgba(135, 248, 255, ${(alpha * 1.8).toFixed(3)})`);
+    g.addColorStop(1, 'rgba(90, 225, 255, 0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x - 28, 0);
+    ctx.lineTo(x + 42, 0);
+    ctx.lineTo(x + 165, viewH);
+    ctx.lineTo(x + 55, viewH);
+    ctx.closePath();
+    ctx.fill();
+  });
+
+  // 3. Rocky underground submerged cavern roof overhang along top viewport edge!
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = 'rgba(12, 34, 56, 0.68)';
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  for (let sx = 0; sx <= viewW + 40; sx += 40) {
+    const wx = sx + camX * 0.35;
+    const stalactite = 22 + Math.sin(wx * 0.015) * 14 + Math.cos(wx * 0.042) * 10;
+    ctx.lineTo(sx, stalactite);
+  }
+  ctx.lineTo(viewW + 40, 0);
+  ctx.closePath();
+  ctx.fill();
+
   ctx.restore();
 }

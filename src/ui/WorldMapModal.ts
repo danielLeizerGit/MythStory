@@ -50,10 +50,12 @@ export function openWorldMapModal(
           ? '🚢'
           : n === 7
           ? '⚓'
-          : n === 11
-          ? '🐉'
+          : n === 12
+          ? '🐋'
           : n === 15
           ? '🌈'
+          : stageMap.isUnderwater
+          ? '🫧'
           : stageMap.eventTriggers && stageMap.eventTriggers.length > 0
           ? '✦'
           : '';

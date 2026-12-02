@@ -1136,11 +1136,29 @@ export const MONSTER_DROP_TABLES: Record<MonsterKind, MonsterDropEntry[]> = {
     { itemId: 'wp_phalanx_spear', chance: 0.024 },
     { itemId: 'hd_spartan_helm', chance: 0.024 },
   ],
+  tide_crab: [
+    { itemId: 'etc_spiral_shell', chance: 0.7 },
+    { itemId: 'use_hp_nectar', chance: 0.2 },
+    { itemId: 'wp_copper_dagger', chance: 0.022 },
+    { itemId: 'gl_leather_wraps', chance: 0.02 },
+  ],
+  coral_puffer: [
+    { itemId: 'etc_naiad_pearl', chance: 0.68 },
+    { itemId: 'use_hp_nectar', chance: 0.2 },
+    { itemId: 'bk_frost_nova', chance: 0.03 },
+    { itemId: 'wp_bronze_gladius', chance: 0.015 },
+  ],
   tide_serpent: [
     { itemId: 'etc_naiad_pearl', chance: 0.65 },
     { itemId: 'use_hp_nectar', chance: 0.2 },
     { itemId: 'bk_frost_nova', chance: 0.032 },
     { itemId: 'wp_bronze_gladius', chance: 0.016 },
+  ],
+  siren_seahorse: [
+    { itemId: 'etc_naiad_pearl', chance: 0.72 },
+    { itemId: 'use_mp_ambrosia', chance: 0.25 },
+    { itemId: 'bk_sacred_mend', chance: 0.03 },
+    { itemId: 'hd_oracle_circlet', chance: 0.016 },
   ],
   abyssal_jelly: [
     { itemId: 'etc_naiad_pearl', chance: 0.72 },
@@ -1148,11 +1166,24 @@ export const MONSTER_DROP_TABLES: Record<MonsterKind, MonsterDropEntry[]> = {
     { itemId: 'bk_chain_lightning', chance: 0.035 },
     { itemId: 'hd_oracle_circlet', chance: 0.018 },
   ],
+  deep_angler: [
+    { itemId: 'etc_stygian_shard', chance: 0.75 },
+    { itemId: 'use_olympian_elixir', chance: 0.18 },
+    { itemId: 'bk_shadow_blink', chance: 0.035 },
+    { itemId: 'wp_helios_staff', chance: 0.016 },
+  ],
   leviathan_spawn: [
     { itemId: 'etc_naiad_pearl', chance: 0.92 },
     { itemId: 'use_olympian_elixir', chance: 0.45 },
     { itemId: 'bk_deluge_wave', chance: 0.14 },
     { itemId: 'cp_aether_wings', chance: 0.06 },
+  ],
+  leviathan_whale: [
+    { itemId: 'etc_naiad_pearl', chance: 1.0 },
+    { itemId: 'use_olympian_elixir', chance: 0.85 },
+    { itemId: 'bk_deluge_wave', chance: 0.35 },
+    { itemId: 'wp_minotaur_labrys', chance: 0.12 },
+    { itemId: 'cp_covenant_rainbow', chance: 0.1 },
   ],
 };
 

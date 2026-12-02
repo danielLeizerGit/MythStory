@@ -21,6 +21,7 @@ import {
   drawMapProp,
   drawPlatform,
   drawPortal,
+  drawUnderwaterAtmosphere,
 } from '../graphics/TilesetAndProps';
 import {
   addItemToInventory,
@@ -747,7 +748,13 @@ export class GameEngine {
       if (map.stageNumber > prevMax) {
         this.character.floodStageUnlocked = map.stageNumber;
       }
-      this.callbacks.onWorldNotice(`🌊 ${map.name} (Stage ${map.stageNumber} / 15) — ${map.subtitle}`);
+      if (map.isUnderwater) {
+        this.callbacks.onWorldNotice(
+          `🫧 ${map.name} (Stage ${map.stageNumber}/15 • Underwater!) — Hold [↑ / Space] Swim Up • [↓] Dive • [←→] Glide`
+        );
+      } else {
+        this.callbacks.onWorldNotice(`🌊 ${map.name} (Stage ${map.stageNumber} / 15) — ${map.subtitle}`);
+      }
     }
 
     // Snap camera immediately
@@ -832,14 +839,36 @@ export class GameEngine {
       sunmotes: ['#e9ff97', '#ffffff', '#b7f5a3'],
       embers: ['#ff9f1c', '#ffbf69', '#ffe066'],
       rain_spray: ['#b5f2ff', '#7ce0ff', '#e8fbff'],
+      underwater_bubbles: ['#d4fbff', '#8ef2ff', '#ffffff'],
     };
     const palette = colors[type];
     return {
       x: Math.random() * map.width,
       y: Math.random() * map.height,
-      vx: type === 'embers' ? 12 + Math.random() * 20 : type === 'rain_spray' ? -35 - Math.random() * 25 : -15 + Math.random() * 30,
-      vy: type === 'embers' ? -22 - Math.random() * 20 : type === 'rain_spray' ? 75 + Math.random() * 65 : 12 + Math.random() * 18,
-      size: type === 'butterflies' ? 4.5 : type === 'rain_spray' ? 2.4 + Math.random() * 1.8 : 3 + Math.random() * 2.5,
+      vx:
+        type === 'embers'
+          ? 12 + Math.random() * 20
+          : type === 'rain_spray'
+          ? -35 - Math.random() * 25
+          : type === 'underwater_bubbles'
+          ? -10 + Math.random() * 20
+          : -15 + Math.random() * 30,
+      vy:
+        type === 'embers'
+          ? -22 - Math.random() * 20
+          : type === 'rain_spray'
+          ? 75 + Math.random() * 65
+          : type === 'underwater_bubbles'
+          ? -42 - Math.random() * 44
+          : 12 + Math.random() * 18,
+      size:
+        type === 'butterflies'
+          ? 4.5
+          : type === 'underwater_bubbles'
+          ? 3.2 + Math.random() * 4.5
+          : type === 'rain_spray'
+          ? 2.4 + Math.random() * 1.8
+          : 3 + Math.random() * 2.5,
       phase: Math.random() * Math.PI * 2,
       color: palette[Math.floor(Math.random() * palette.length)],
     };
@@ -1488,7 +1517,7 @@ export class GameEngine {
         if (m.state === 'dead' || hitsCount >= maxTargets) continue;
         const dx = (m.x - this.px) * this.facing;
         const dy = Math.abs(m.y - this.py);
-        if (dx >= -20 && dx <= skill.range + m.species.width * 0.5 && dy < 72) {
+        if (dx >= -24 && dx <= skill.range + m.species.width * 0.52 && dy < Math.max(74, m.species.height * 0.85)) {
           this.hitMonsterMulti(m, skill);
           hitsCount++;
         }
@@ -1845,6 +1874,39 @@ export class GameEngine {
 
   private tryJump(): void {
     const holdingDown = this.keys.has('ArrowDown') || this.keys.has('KeyS');
+
+    // Classic MapleStory Aqua Road Underwater Swimming Kick (swim up freely anywhere in water!)
+    if (this.currentMap.isUnderwater) {
+      this.climbing = false;
+      if (holdingDown && this.grounded) {
+        const standingPlat = this.findSupportingPlatform(this.px, this.py);
+        if (standingPlat && standingPlat.oneWay) {
+          this.dropThroughTimer = 0.24;
+          this.grounded = false;
+          this.py += 8;
+          this.vy = PHYSICS.SWIM_DOWN_VELOCITY * 0.7;
+          return;
+        }
+      }
+      this.vy = PHYSICS.SWIM_UP_VELOCITY * 1.15;
+      this.grounded = false;
+      soundEngine.playJump();
+      // Emit a burst of underwater swim bubbles
+      for (let i = 0; i < 3; i++) {
+        this.ambient.push({
+          x: this.px + (Math.random() - 0.5) * 18,
+          y: this.py - 28 + (Math.random() - 0.5) * 12,
+          vx: (Math.random() - 0.5) * 24,
+          vy: -65 - Math.random() * 35,
+          size: 3 + Math.random() * 3.5,
+          phase: Math.random() * Math.PI * 2,
+          color: '#d8fcff',
+        });
+      }
+      if (this.ambient.length > 90) this.ambient.splice(0, this.ambient.length - 90);
+      return;
+    }
+
     if (this.climbing) {
       this.climbing = false;
       this.vy = PHYSICS.JUMP_VELOCITY * 0.78;
@@ -2036,8 +2098,17 @@ export class GameEngine {
     const buffBonus = this.speedBuffTimer > 0 ? 1.35 : 1.0;
     const walkSpeed = (PHYSICS.BASE_WALK_SPEED + eqBonus.speed + faithSpeed) * jobSpeedBonus * buffBonus;
 
-    // Ladder grabbing
-    const ladder = this.findOverlappingLadder();
+    const isUnderwater = Boolean(this.currentMap.isUnderwater);
+    const swimUp =
+      isUnderwater &&
+      (up ||
+        this.keys.has('Space') ||
+        this.keys.has('AltLeft') ||
+        this.keys.has('AltRight') ||
+        this.keys.has('KeyC'));
+
+    // Ladder grabbing (surface maps only — underwater lets you swim straight up & down freely!)
+    const ladder = !isUnderwater ? this.findOverlappingLadder() : null;
     if (!this.climbing && ladder && (up || (down && this.py < ladder.bottomY - 6))) {
       this.climbing = true;
       this.px = ladder.x;
@@ -2073,31 +2144,51 @@ export class GameEngine {
       }
     }
 
-    // Horizontal movement
-    const isProne = this.grounded && down && !left && !right && this.attackTimer <= 0;
+    // Horizontal movement (smooth water glide underwater!)
+    const moveSpeed = isUnderwater ? walkSpeed * PHYSICS.SWIM_SPEED_MULT : walkSpeed;
+    const isProne = !isUnderwater && this.grounded && down && !left && !right && this.attackTimer <= 0;
     if (!isProne) {
       if (left && !right) {
-        this.vx = -walkSpeed;
+        this.vx = isUnderwater ? this.vx + (-moveSpeed - this.vx) * Math.min(1, dt * 8) : -moveSpeed;
         this.facing = -1;
       } else if (right && !left) {
-        this.vx = walkSpeed;
+        this.vx = isUnderwater ? this.vx + (moveSpeed - this.vx) * Math.min(1, dt * 8) : moveSpeed;
         this.facing = 1;
       } else {
         const envMod = getGlobalEnvModifiers(this.envSystem.state);
-        this.vx *= this.grounded ? envMod.groundFriction : 0.92;
+        this.vx *= isUnderwater ? 0.91 : this.grounded ? envMod.groundFriction : 0.92;
         if (Math.abs(this.vx) < 4) this.vx = 0;
       }
     } else {
       this.vx = 0;
     }
 
-    // Gravity
-    this.vy = Math.min(PHYSICS.MAX_FALL_SPEED, this.vy + PHYSICS.GRAVITY * dt);
+    // Gravity vs Classic MapleStory Aqua Road Underwater Buoyancy & 360° Swimming!
+    if (isUnderwater) {
+      if (swimUp) {
+        this.vy += (PHYSICS.SWIM_UP_VELOCITY - this.vy) * Math.min(1, dt * 7.5);
+        this.grounded = false;
+      } else if (down) {
+        this.dropThroughTimer = 0.14;
+        this.vy += (PHYSICS.SWIM_DOWN_VELOCITY - this.vy) * Math.min(1, dt * 7.5);
+        this.grounded = false;
+      } else {
+        this.vy = Math.min(PHYSICS.SWIM_MAX_SINK, this.vy + PHYSICS.SWIM_GRAVITY * dt);
+      }
+    } else {
+      this.vy = Math.min(PHYSICS.MAX_FALL_SPEED, this.vy + PHYSICS.GRAVITY * dt);
+    }
 
     const prevY = this.py;
     const prevX = this.px;
     this.px += this.vx * dt;
     this.py += this.vy * dt;
+
+    // Keep underwater swimmers beneath the rocky underground cavern roof
+    if (isUnderwater && this.py < 110) {
+      this.py = 110;
+      if (this.vy < 0) this.vy = 0;
+    }
 
     if ((this.character.tutorialStep ?? TUTORIAL_COMPLETE_STEP) === 0) {
       this.tutorialMoveDist += Math.abs(this.px - prevX);
@@ -2197,6 +2288,11 @@ export class GameEngine {
           m.x = m.homeMaxX;
           m.facing = -1;
         }
+      }
+
+      // Majestic underwater swimming glide for the Colossal Great Leviathan Whale Boss!
+      if (m.kind === 'leviathan_whale') {
+        m.y = m.homeY - 68 + Math.sin(m.animTime * 0.85) * 62;
       }
 
       // Touch damage to player
@@ -2492,8 +2588,10 @@ export class GameEngine {
 
     ctx.restore();
 
-    // 15b. Live Animated Rising Floodwaters across Great Deluge Water-World Stages!
-    if (this.currentMap.waterSurfaceY !== undefined) {
+    // 15b. Live Animated Rising Floodwaters OR Underground Underwater Cavern Atmosphere!
+    if (this.currentMap.isUnderwater) {
+      drawUnderwaterAtmosphere(ctx, this.camX, w, h, this.worldTime);
+    } else if (this.currentMap.waterSurfaceY !== undefined) {
       drawFloodWaters(ctx, this.camX, this.camY, w, h, this.currentMap.waterSurfaceY, this.worldTime);
     }
 
@@ -3082,6 +3180,19 @@ export class GameEngine {
         ctx.beginPath();
         ctx.ellipse(-wing, 0, wing, 3, 0, 0, Math.PI * 2);
         ctx.ellipse(wing, 0, wing, 3, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (this.currentMap.ambientParticles === 'underwater_bubbles') {
+        ctx.globalAlpha = 0.78;
+        ctx.strokeStyle = 'rgba(210, 252, 255, 0.92)';
+        ctx.fillStyle = 'rgba(130, 238, 255, 0.22)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, a.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(-a.size * 0.32, -a.size * 0.32, Math.max(1, a.size * 0.25), 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.globalAlpha = 0.75;

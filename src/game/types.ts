@@ -388,7 +388,9 @@ export type PropKind =
   | 'dove_shrine'
   | 'covenant_altar'
   | 'sunken_column'
-  | 'olive_branch_tree';
+  | 'olive_branch_tree'
+  | 'sea_kelp'
+  | 'coral_arch';
 
 export interface MapProp {
   kind: PropKind;
@@ -434,9 +436,14 @@ export type MonsterKind =
   | 'storm_eagle'
   | 'sun_sprite'
   // Great Deluge Water-World Monsters
+  | 'tide_crab'
+  | 'coral_puffer'
   | 'tide_serpent'
+  | 'siren_seahorse'
   | 'abyssal_jelly'
-  | 'leviathan_spawn';
+  | 'deep_angler'
+  | 'leviathan_spawn'
+  | 'leviathan_whale';
 
 export interface MonsterSpecies {
   kind: MonsterKind;
@@ -507,13 +514,16 @@ export interface WorldMapDef {
     | 'japan'
     | 'flood_valley'
     | 'flood_ocean'
+    | 'flood_underwater'
     | 'flood_ararat';
   bgImage: string;
   skyTop: string;
   skyBottom: string;
   fogColor: string;
-  ambientParticles: 'petals' | 'butterflies' | 'sunmotes' | 'embers' | 'rain_spray';
+  ambientParticles: 'petals' | 'butterflies' | 'sunmotes' | 'embers' | 'rain_spray' | 'underwater_bubbles';
   hasSunbeams?: boolean;
+  /** True for submerged underground Aqua-Road style stages with free 360° swimming physics! */
+  isUnderwater?: boolean;
   /** Y coordinate of live animated rising floodwater surface across the stage */
   waterSurfaceY?: number;
   /** Draws a giant luminous Covenant Rainbow across the sky (Mount Ararat finale!) */

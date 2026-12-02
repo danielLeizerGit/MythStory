@@ -99,11 +99,26 @@ export function drawMonster(ctx: CanvasRenderingContext2D, m: MonsterEntity): vo
     case 'tide_serpent':
       drawTideSerpent(ctx, sp.primaryColor, sp.secondaryColor, t);
       break;
+    case 'tide_crab':
+      drawTideCrab(ctx, sp.primaryColor, sp.secondaryColor, t);
+      break;
+    case 'coral_puffer':
+      drawCoralPuffer(ctx, sp.primaryColor, sp.secondaryColor, t);
+      break;
+    case 'siren_seahorse':
+      drawSirenSeahorse(ctx, sp.primaryColor, sp.secondaryColor, t);
+      break;
     case 'abyssal_jelly':
       drawAbyssalJelly(ctx, sp.primaryColor, sp.secondaryColor, t);
       break;
+    case 'deep_angler':
+      drawDeepAngler(ctx, sp.primaryColor, sp.secondaryColor, t);
+      break;
     case 'leviathan_spawn':
       drawLeviathanSpawn(ctx, sp.primaryColor, sp.secondaryColor, t);
+      break;
+    case 'leviathan_whale':
+      drawLeviathanWhale(ctx, sp.primaryColor, sp.secondaryColor, t);
       break;
   }
 
@@ -111,15 +126,17 @@ export function drawMonster(ctx: CanvasRenderingContext2D, m: MonsterEntity): vo
   if (m.hurtFlash > 0.08) {
     ctx.globalCompositeOperation = 'source-atop';
     ctx.fillStyle = 'rgba(255, 240, 200, 0.55)';
-    ctx.fillRect(-45, -85, 90, 95);
+    const flashW = m.kind === 'leviathan_whale' ? 240 : 90;
+    const flashH = m.kind === 'leviathan_whale' ? 150 : 95;
+    ctx.fillRect(-flashW / 2, -flashH + 10, flashW, flashH);
   }
 
   ctx.restore();
 
-  // HP Bar (shows when damaged or boss)
+  // HP Bar (shows when damaged or boss — extra dramatic for the Great Leviathan Whale!)
   if (m.hp < m.maxHp || sp.boss) {
-    const barW = sp.boss ? 68 : 44;
-    const barH = 6;
+    const barW = m.kind === 'leviathan_whale' ? 168 : sp.boss ? 68 : 44;
+    const barH = m.kind === 'leviathan_whale' ? 10 : 6;
     const barY = -sp.height - 16 + (sp.floating ? bounce : 0);
     const ratio = Math.max(0, m.hp / m.maxHp);
 
@@ -1076,4 +1093,372 @@ function drawLeviathanSpawn(ctx: CanvasRenderingContext2D, primary: string, seco
   ctx.beginPath();
   ctx.arc(22, -44 + heave * 0.5, 1.5, 0, Math.PI * 2);
   ctx.fill();
+}
+
+function drawTideCrab(ctx: CanvasRenderingContext2D, primary: string, secondary: string, t: number): void {
+  const snip = Math.sin(t * 9) * 3;
+  // Little scuttle legs
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.4;
+  for (let i = -1; i <= 1; i++) {
+    const lx = i * 9;
+    ctx.beginPath();
+    ctx.moveTo(lx, -7);
+    ctx.lineTo(lx - 5, 0);
+    ctx.moveTo(lx, -7);
+    ctx.lineTo(lx + 5, 0);
+    ctx.stroke();
+  }
+  // Spiral aqua sea-shell on back
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.ellipse(-5, -18, 13, 11, -0.25, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Round crimson crab body
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(5, -13, 13, 9, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  // Snappy raised claw
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(17, -18 + snip * 0.4, 6.5, 0.3, Math.PI * 1.8);
+  ctx.lineTo(17, -18 + snip * 0.4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  // Cute stalked eyes
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(6, -24, 3.2, 0, Math.PI * 2);
+  ctx.arc(13, -24, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#1b1412';
+  ctx.beginPath();
+  ctx.arc(7, -24, 1.4, 0, Math.PI * 2);
+  ctx.arc(14, -24, 1.4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawCoralPuffer(ctx: CanvasRenderingContext2D, primary: string, secondary: string, t: number): void {
+  const puff = 1 + Math.sin(t * 5.5) * 0.07;
+  ctx.save();
+  ctx.translate(0, -24);
+  ctx.scale(puff, puff);
+
+  // Cute tail fin
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.moveTo(-14, 0);
+  ctx.lineTo(-24, -8);
+  ctx.lineTo(-24, 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Spikes around body
+  ctx.fillStyle = secondary;
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
+    const sx = Math.cos(a) * 16;
+    const sy = Math.sin(a) * 14;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(Math.cos(a) * 22, Math.sin(a) * 20);
+    ctx.lineTo(Math.cos(a + 0.25) * 15, Math.sin(a + 0.25) * 13);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Round turquoise body + cream belly
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(0, 0, 16, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f7f5e1';
+  ctx.beginPath();
+  ctx.ellipse(2, 7, 11, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Big glossy MapleStory fish eyes
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(5, -4, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#1b1412';
+  ctx.beginPath();
+  ctx.arc(6.5, -4, 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSirenSeahorse(ctx: CanvasRenderingContext2D, primary: string, secondary: string, t: number): void {
+  const flutter = Math.sin(t * 10) * 3;
+  // Golden dorsal fin flutter
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.moveTo(-8, -32);
+  ctx.quadraticCurveTo(-20, -28 + flutter, -16, -18 + flutter);
+  ctx.lineTo(-6, -20);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Curled seahorse tail
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(-4, -10, 9, 0.2, Math.PI * 1.65);
+  ctx.lineTo(-2, -16);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // S-curved torso & chest
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(2, -24, 10, 14, -0.15, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Crowned head & snout
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.arc(5, -40, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillRect(11, -41, 10, 5);
+  ctx.strokeRect(11, -41, 10, 5);
+
+  // Golden crest
+  ctx.fillStyle = secondary;
+  ctx.beginPath();
+  ctx.moveTo(-2, -47);
+  ctx.lineTo(4, -57);
+  ctx.lineTo(10, -48);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Expressive eye
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(8, -41, 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#1b1412';
+  ctx.beginPath();
+  ctx.arc(9, -41, 1.4, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawDeepAngler(ctx: CanvasRenderingContext2D, primary: string, secondary: string, t: number): void {
+  const sway = Math.sin(t * 6) * 4;
+  ctx.save();
+  ctx.translate(0, -24);
+
+  // Tail fin
+  ctx.fillStyle = '#1a2c4f';
+  ctx.beginPath();
+  ctx.moveTo(-18, 0);
+  ctx.lineTo(-30, -11);
+  ctx.lineTo(-27, 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Round dark deep-sea angler body
+  ctx.fillStyle = primary;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 21, 17, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Sharp grinning lower jaw teeth
+  ctx.fillStyle = '#f5f0dc';
+  for (let i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.moveTo(8 + i * 4.5, 9);
+    ctx.lineTo(10 + i * 4.5, 3);
+    ctx.lineTo(12 + i * 4.5, 9);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Glowing cyan angler lantern lure arching forward!
+  ctx.strokeStyle = '#7ea6cc';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(4, -15);
+  ctx.quadraticCurveTo(22, -32 + sway * 0.4, 29, -12 + sway);
+  ctx.stroke();
+
+  const glow = ctx.createRadialGradient(29, -12 + sway, 2, 29, -12 + sway, 18);
+  glow.addColorStop(0, '#ffffff');
+  glow.addColorStop(0.45, secondary);
+  glow.addColorStop(1, 'rgba(102, 247, 255, 0)');
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(29, -12 + sway, 18, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2;
+  ctx.fillStyle = '#e8ffff';
+  ctx.beginPath();
+  ctx.arc(29, -12 + sway, 4.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Fierce golden eye
+  ctx.fillStyle = '#ffd166';
+  ctx.beginPath();
+  ctx.arc(10, -5, 3.6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#1b1412';
+  ctx.beginPath();
+  ctx.arc(11.5, -5, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * COLOSSAL GREAT LEVIATHAN WHALE FINAL BOSS (Stage 12 Underground Underwater Cavern!)
+ * Classic MapleStory Pianus/Leviathan-scale dark-outlined mythic sea titan!
+ */
+function drawLeviathanWhale(ctx: CanvasRenderingContext2D, primary: string, secondary: string, t: number): void {
+  const swim = Math.sin(t * 2.6) * 6;
+  const tailWag = Math.sin(t * 3.8) * 14;
+  const finWave = Math.sin(t * 3.2) * 0.2;
+
+  ctx.save();
+  ctx.translate(0, -56 + swim);
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 3.0;
+
+  // Massive sweeping whale tail stock & twin flukes (back-left)
+  ctx.fillStyle = '#103554';
+  ctx.beginPath();
+  ctx.moveTo(-64, 4);
+  ctx.quadraticCurveTo(-96, 8 + tailWag * 0.4, -112, -2 + tailWag);
+  ctx.lineTo(-132, -28 + tailWag);
+  ctx.quadraticCurveTo(-104, -14 + tailWag, -96, 2 + tailWag * 0.6);
+  ctx.lineTo(-128, 24 + tailWag);
+  ctx.quadraticCurveTo(-98, 18 + tailWag * 0.6, -64, 18);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Colossal armored mythic whale body
+  const bodyGrad = ctx.createLinearGradient(0, -48, 0, 44);
+  bodyGrad.addColorStop(0, '#1e5b88');
+  bodyGrad.addColorStop(0.55, primary);
+  bodyGrad.addColorStop(1, '#0e2d47');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.moveTo(-78, 8);
+  ctx.bezierCurveTo(-72, -46, 18, -56, 78, -32);
+  ctx.bezierCurveTo(104, -22, 108, 12, 86, 30);
+  ctx.bezierCurveTo(44, 48, -42, 42, -78, 8);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Iconic ribbed pale whale belly plates
+  ctx.fillStyle = '#d4eef7';
+  ctx.beginPath();
+  ctx.moveTo(-48, 22);
+  ctx.quadraticCurveTo(22, 48, 86, 26);
+  ctx.quadraticCurveTo(96, 16, 84, 12);
+  ctx.quadraticCurveTo(24, 24, -48, 14);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Grooved whale belly lines
+  ctx.strokeStyle = 'rgba(30, 75, 105, 0.55)';
+  ctx.lineWidth = 1.8;
+  for (let gx = -20; gx <= 68; gx += 16) {
+    ctx.beginPath();
+    ctx.moveTo(gx, 18);
+    ctx.quadraticCurveTo(gx + 6, 30, gx + 2, 36);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = OUTLINE;
+  ctx.lineWidth = 2.6;
+
+  // Crowned coral-crystal dorsal crest along Leviathan's back
+  ctx.fillStyle = secondary;
+  for (let i = 0; i < 4; i++) {
+    const cx = -40 + i * 26;
+    const ch = 18 + (i === 1 || i === 2 ? 10 : 0);
+    ctx.beginPath();
+    ctx.moveTo(cx, -36 - (i === 1 ? 6 : i === 2 ? 4 : 0));
+    ctx.lineTo(cx + 8, -36 - ch);
+    ctx.lineTo(cx + 18, -34 - (i === 1 ? 5 : 0));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Luminous turquoise ancient runes pulsing along Leviathan's flank!
+  const runeGlow = 0.65 + Math.sin(t * 4.5) * 0.35;
+  ctx.fillStyle = `rgba(120, 250, 255, ${runeGlow})`;
+  for (let i = 0; i < 4; i++) {
+    const rx = -34 + i * 24;
+    const ry = -8 - (i % 2) * 8;
+    ctx.beginPath();
+    ctx.moveTo(rx, ry - 7);
+    ctx.lineTo(rx + 6, ry);
+    ctx.lineTo(rx, ry + 7);
+    ctx.lineTo(rx - 6, ry);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Articulated giant pectoral flipper fin
+  ctx.save();
+  ctx.translate(18, 18);
+  ctx.rotate(finWave);
+  ctx.fillStyle = '#18507a';
+  ctx.beginPath();
+  ctx.moveTo(-14, 0);
+  ctx.quadraticCurveTo(-24, 34, 4, 46);
+  ctx.quadraticCurveTo(22, 30, 14, 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Giant fierce glowing whale eye + ancient brow ridge
+  ctx.fillStyle = '#0a1e30';
+  ctx.beginPath();
+  ctx.ellipse(62, -10, 11, 8, -0.1, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#8efcff';
+  ctx.beginPath();
+  ctx.arc(64, -10, 5.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#091b29';
+  ctx.beginPath();
+  ctx.arc(65.5, -10, 2.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Animated mythic bubble & water-spout crown above blowhole!
+  const spoutH = 18 + Math.sin(t * 7) * 6;
+  ctx.strokeStyle = 'rgba(180, 252, 255, 0.85)';
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(52, -38);
+  ctx.quadraticCurveTo(44, -38 - spoutH, 34, -36 - spoutH * 0.7);
+  ctx.moveTo(52, -38);
+  ctx.quadraticCurveTo(60, -38 - spoutH, 70, -36 - spoutH * 0.7);
+  ctx.stroke();
+
+  ctx.restore();
 }
