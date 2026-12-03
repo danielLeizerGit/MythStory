@@ -51,6 +51,7 @@ import {
   RemotePlayerSnapshot,
   SkillDef,
   SyncedMonsterSnapshot,
+  SyncedProjectileSpawn,
   TimePhase,
   VisualEffect,
   WeatherType,
@@ -98,11 +99,24 @@ class LocalSoloAdapter implements NetworkAdapter {
   broadcastPartyMoney(): void {}
   broadcastMonsterHit(): void {}
   broadcastSkillVfx(): void {}
+  broadcastProjectileSpawn(): void {}
   broadcastStoryEvent(): void {}
   broadcastEnvSync(): void {}
   broadcastLightning(): void {}
   broadcastMonstersSync(): void {}
   broadcastHostProgress(): void {}
+}
+
+interface InterpolatedRemotePlayer {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  animTime: number;
+  attackTimer: number;
+  lastAttackSeq: number;
+  facing: 1 | -1;
+  pose: PoseState;
 }
 
 interface AmbientParticle {
@@ -204,6 +218,8 @@ export class GameEngine {
   private hostMonstersSyncAccum = 0;
   private localChatText = '';
   private localChatUntil = 0;
+  private attackSeq = 0;
+  private remoteSmooth = new Map<string, InterpolatedRemotePlayer>();
 
   // Cached background images
   private bgCache = new Map<string, HTMLImageElement>();
@@ -382,14 +398,18 @@ export class GameEngine {
       if (matchIdx >= 0) {
         used.add(matchIdx);
         const m = this.monsters[matchIdx];
-        // Smooth blend position so movement stays buttery at 60 FPS!
-        if (Math.abs(sn.x - m.x) > 160 || Math.abs(sn.y - m.y) > 160) {
+        const wasDead = m.state === 'dead';
+        // Snap immediately on respawn or very large teleport; otherwise feed smooth 60 FPS lerp targets!
+        if (wasDead && sn.state !== 'dead') {
           m.x = sn.x;
           m.y = sn.y;
-        } else {
-          m.x += (sn.x - m.x) * 0.45;
-          m.y += (sn.y - m.y) * 0.45;
+        } else if (Math.abs(sn.x - m.x) > 260 || Math.abs(sn.y - m.y) > 220) {
+          m.x = sn.x;
+          m.y = sn.y;
         }
+        m.syncTargetX = sn.x;
+        m.syncTargetY = sn.y;
+        m.syncTimer = 1.2;
         m.facing = sn.facing;
         m.hp = sn.hp;
         m.maxHp = sn.maxHp;
@@ -843,6 +863,7 @@ export class GameEngine {
     this.drops = [];
     this.effects = [];
     this.floatingTexts = [];
+    this.remoteSmooth.clear();
     this.syncCycleMonsters(false);
 
     // Populate ambient particles
@@ -1251,6 +1272,33 @@ export class GameEngine {
       maxLife: dur,
       scale,
     });
+    if (this.effects.length > 48) this.effects.splice(0, this.effects.length - 48);
+    if (kind === 'level_up') {
+      this.spawnText(x, y - 96, '★ LEVEL UP! ★', '#94ff7a', '#0f471c', 18, false, true);
+    }
+  }
+
+  public receiveRemoteProjectileSpawn(mapId: string, list: SyncedProjectileSpawn[]): void {
+    if (mapId !== this.currentMap.id) return;
+    for (const sp of list) {
+      this.projectiles.push({
+        id: this.nextId++,
+        x: sp.x,
+        y: sp.y,
+        vx: sp.vx,
+        vy: sp.vy,
+        radius: sp.radius,
+        color: sp.color,
+        glow: sp.glow,
+        damage: 0,
+        isCrit: false,
+        pierce: sp.pierce,
+        hitIds: new Set(),
+        life: sp.life,
+        style: sp.style,
+        visualOnly: true,
+      });
+    }
   }
 
   public receiveRemoteStoryEvent(mapId: string, eventKey: string, triggeredBy: string): void {
@@ -1557,6 +1605,9 @@ export class GameEngine {
     this.cooldowns[skill.id] = effectiveCooldown;
     this.attackTimer = PHYSICS.ATTACK_LOCK_TIME;
     this.attackDuration = PHYSICS.ATTACK_LOCK_TIME;
+    this.attackSeq++;
+    this.pose = 'attack';
+    this.flushPlayerStateNow();
     soundEngine.playAttack();
 
     if (skillMod.empowered && skillMod.activeLabel) {
@@ -1599,6 +1650,7 @@ export class GameEngine {
       const dist = skill.range;
       const startX = this.px;
       this.px = Math.max(30, Math.min(this.currentMap.width - 30, this.px + this.facing * dist));
+      this.resolveSolidHorizontalCollision(startX, this.py);
       this.spawnEffect((startX + this.px) / 2, this.py - 32, 'shadow_cross', skill.color, 1.2);
       // Hit monsters along dash path
       let hitCount = 0;
@@ -1615,6 +1667,7 @@ export class GameEngine {
         this.grantSkillExp(skill.id, 10 + (hitCount - 1) * 4);
         this.grantEquippedWeaponMasteryExp(6);
       }
+      this.flushPlayerStateNow();
       return;
     }
 
@@ -1668,28 +1721,52 @@ export class GameEngine {
           ? 'arrow'
           : 'sunbolt';
 
+      // Radiant spell-cast burst at the caster (synced across all party screens!)
+      this.spawnEffect(this.px + this.facing * 24, this.py - 34, 'heal', skill.color, 0.85, true);
+
       const volley = skill.hits === 3 ? [-0.14, 0, 0.14] : skill.hits === 2 ? [-0.04, 0.04] : [0];
+      const syncBatch: SyncedProjectileSpawn[] = [];
       volley.forEach((angle, idx) => {
         const { dmg, isCrit } = this.computeDamage(skill);
         const speed = projStyle === 'arrow' ? 680 : projStyle === 'sunbolt' ? 580 : 520;
+        const sx = this.px + this.facing * (24 + idx * 14);
+        const sy = this.py - 34 + (idx - (volley.length - 1) / 2) * 8;
+        const svx = Math.cos(angle) * speed * this.facing;
+        const svy = Math.sin(angle) * speed;
+        const srad = projStyle === 'sunbolt' ? 12 : 9;
+        const spierce = projStyle === 'sunbolt' ? 2 : 1;
+        const slife = skill.range / speed;
         this.projectiles.push({
           id: this.nextId++,
-          x: this.px + this.facing * (24 + idx * 14),
-          y: this.py - 34 + (idx - (volley.length - 1) / 2) * 8,
-          vx: Math.cos(angle) * speed * this.facing,
-          vy: Math.sin(angle) * speed,
-          radius: projStyle === 'sunbolt' ? 12 : 9,
+          x: sx,
+          y: sy,
+          vx: svx,
+          vy: svy,
+          radius: srad,
           color: skill.color,
           glow: '#ffffff',
           damage: dmg,
           isCrit,
-          pierce: projStyle === 'sunbolt' ? 2 : 1,
+          pierce: spierce,
           hitIds: new Set(),
-          life: skill.range / speed,
+          life: slife,
           style: projStyle,
           skillId: skill.id,
         });
+        syncBatch.push({
+          x: Math.round(sx),
+          y: Math.round(sy),
+          vx: Math.round(svx),
+          vy: Math.round(svy),
+          radius: srad,
+          color: skill.color,
+          glow: '#ffffff',
+          pierce: spierce,
+          life: slife,
+          style: projStyle,
+        });
       });
+      this.network.broadcastProjectileSpawn(this.currentMap.id, syncBatch);
     }
   }
 
@@ -1950,6 +2027,9 @@ export class GameEngine {
       isCrit,
       isBanner,
     });
+    if (this.floatingTexts.length > 48) {
+      this.floatingTexts.splice(0, this.floatingTexts.length - 48);
+    }
   }
 
   private spawnEffect(
@@ -1972,6 +2052,9 @@ export class GameEngine {
       maxLife: dur,
       scale,
     });
+    if (this.effects.length > 48) {
+      this.effects.splice(0, this.effects.length - 48);
+    }
     if (broadcast && kind !== 'hit_spark' && kind !== 'summon_mist') {
       this.network.broadcastSkillVfx(this.currentMap.id, x, y, kind, color, this.facing, scale);
     }
@@ -2000,6 +2083,8 @@ export class GameEngine {
       }
       this.vy = PHYSICS.SWIM_UP_VELOCITY * 1.15;
       this.grounded = false;
+      this.pose = 'jump';
+      this.flushPlayerStateNow();
       soundEngine.playJump();
       // Emit a burst of underwater swim bubbles
       for (let i = 0; i < 3; i++) {
@@ -2042,6 +2127,8 @@ export class GameEngine {
       }
       this.vy = PHYSICS.JUMP_VELOCITY;
       this.grounded = false;
+      this.pose = 'jump';
+      this.flushPlayerStateNow();
       soundEngine.playJump();
       this.notifyTutorialEvent('jumped');
     }
@@ -2125,7 +2212,7 @@ export class GameEngine {
       );
       this.updateWeatherParticles(dt);
 
-      // Host authoritative periodic sync of Clock/Weather (~1.5s) and Map Monsters (~0.35s)
+      // Host authoritative periodic sync of Clock/Weather (~1.5s) and Map Monsters (~0.22s for silky MMO feel!)
       if (this.network.isPartyHost()) {
         this.hostEnvSyncAccum += dt;
         if (this.hostEnvSyncAccum >= 1.5) {
@@ -2134,7 +2221,7 @@ export class GameEngine {
         }
         this.hostMonstersSyncAccum += dt;
         if (
-          this.hostMonstersSyncAccum >= 0.35 &&
+          this.hostMonstersSyncAccum >= 0.22 &&
           this.network.getSameMapPartyCount(this.currentMap.id) >= 2
         ) {
           this.hostMonstersSyncAccum = 0;
@@ -2166,38 +2253,117 @@ export class GameEngine {
       this.updateDrops(dt);
     }
 
+    this.updateRemotePlayers(dt);
     this.updateEffectsAndText(dt);
     this.updateAmbient(dt);
     this.updateCamera(dt);
 
-    // Broadcast live Hero state to Free P2P Co-op Party!
-    const atkProgSync =
-      this.attackTimer > 0 ? 1 - this.attackTimer / this.attackDuration : 0;
-    this.network.broadcastPlayerState({
-      id: this.character.id,
-      appearance: this.character.appearance,
-      equipment: this.character.equipment,
-      cosmetics: this.character.cosmetics,
-      faith: this.character.faith,
-      job: this.character.job,
-      level: this.character.level,
-      hp: Math.round(this.character.hp),
-      maxHp: effMaxHp,
-      mp: Math.round(this.character.mp),
-      maxMp: effMaxMp,
-      mapId: this.currentMap.id,
-      x: this.px,
-      y: this.py,
-      facing: this.facing,
-      pose: this.pose,
-      animTime: this.animTime,
-      attackProgress: atkProgSync,
-    });
+    // Broadcast live Hero state to Free P2P Co-op Party (20 Hz smooth MMO sync!)
+    this.broadcastLocalPlayerSnapshot(false);
 
     this.hudSyncAccum += dt;
     if (this.hudSyncAccum >= 0.1) {
       this.hudSyncAccum = 0;
       this.callbacks.onHudUpdate(this.character, this.currentMap, this.cooldowns, this.envSystem.state);
+    }
+  }
+
+  private flushPlayerStateNow(): void {
+    this.broadcastLocalPlayerSnapshot(true);
+  }
+
+  private broadcastLocalPlayerSnapshot(forceImmediate: boolean): void {
+    const atkProgSync =
+      this.attackTimer > 0 ? 1 - this.attackTimer / this.attackDuration : 0;
+    this.network.broadcastPlayerState(
+      {
+        id: this.character.id,
+        appearance: this.character.appearance,
+        equipment: this.character.equipment,
+        cosmetics: this.character.cosmetics,
+        faith: this.character.faith,
+        job: this.character.job,
+        level: this.character.level,
+        hp: Math.round(this.character.hp),
+        maxHp: this.getEffectiveMaxHp(),
+        mp: Math.round(this.character.mp),
+        maxMp: this.getEffectiveMaxMp(),
+        mapId: this.currentMap.id,
+        x: Math.round(this.px * 10) / 10,
+        y: Math.round(this.py * 10) / 10,
+        vx: Math.round(this.vx),
+        vy: Math.round(this.vy),
+        facing: this.facing,
+        pose: this.pose,
+        animTime: this.animTime,
+        attackProgress: atkProgSync,
+        attackSeq: this.attackSeq,
+      },
+      forceImmediate
+    );
+  }
+
+  private updateRemotePlayers(dt: number): void {
+    const peers = this.network.getRemotePlayers(this.currentMap.id);
+    const activeIds = new Set<string>();
+    const posBlend = 1 - Math.exp(-16 * dt);
+
+    for (const rp of peers) {
+      activeIds.add(rp.id);
+      let sm = this.remoteSmooth.get(rp.id);
+      if (!sm) {
+        sm = {
+          x: rp.x,
+          y: rp.y,
+          vx: rp.vx ?? 0,
+          vy: rp.vy ?? 0,
+          animTime: rp.animTime,
+          attackTimer: 0,
+          lastAttackSeq: rp.attackSeq ?? 0,
+          facing: rp.facing,
+          pose: rp.pose,
+        };
+        this.remoteSmooth.set(rp.id, sm);
+      } else {
+        const dist = Math.hypot(rp.x - sm.x, rp.y - sm.y);
+        if (dist > 280) {
+          // Portal warp / huge jump -> snap cleanly
+          sm.x = rp.x;
+          sm.y = rp.y;
+        } else {
+          // Light velocity dead-reckoning + exponential spring interpolation for buttery 60 FPS motion!
+          const rvx = rp.vx ?? 0;
+          const rvy = rp.vy ?? 0;
+          sm.x += rvx * dt * 0.45;
+          sm.y += rvy * dt * 0.3;
+          sm.x += (rp.x - sm.x) * posBlend;
+          sm.y += (rp.y - sm.y) * posBlend;
+        }
+        sm.vx = rp.vx ?? 0;
+        sm.vy = rp.vy ?? 0;
+        sm.facing = rp.facing;
+
+        // Play full crisp 60 FPS attack swing animation whenever teammate triggers an attack!
+        const seq = rp.attackSeq ?? 0;
+        if (seq > sm.lastAttackSeq) {
+          sm.lastAttackSeq = seq;
+          sm.attackTimer = PHYSICS.ATTACK_LOCK_TIME;
+        } else if (rp.pose === 'attack' && sm.attackTimer <= 0 && (rp.attackProgress ?? 0) < 0.7) {
+          sm.attackTimer = PHYSICS.ATTACK_LOCK_TIME * (1 - (rp.attackProgress ?? 0));
+        }
+      }
+
+      sm.animTime += dt;
+      if (sm.attackTimer > 0) {
+        sm.attackTimer = Math.max(0, sm.attackTimer - dt);
+        sm.pose = 'attack';
+      } else {
+        sm.pose = rp.pose;
+      }
+    }
+
+    for (const id of Array.from(this.remoteSmooth.keys())) {
+      if (!activeIds.has(id)) this.remoteSmooth.delete(id);
     }
   }
 
@@ -2318,7 +2484,13 @@ export class GameEngine {
 
     const prevY = this.py;
     const prevX = this.px;
+
+    // 1. Horizontal movement + Solid Terrain Wall Collision & Smooth Stair Step-Up!
     this.px += this.vx * dt;
+    this.px = Math.max(24, Math.min(this.currentMap.width - 24, this.px));
+    this.resolveSolidHorizontalCollision(prevX, prevY);
+
+    // 2. Vertical movement
     this.py += this.vy * dt;
 
     // Keep underwater swimmers beneath the rocky underground cavern roof
@@ -2334,21 +2506,38 @@ export class GameEngine {
       }
     }
 
-    // World horizontal clamp
-    this.px = Math.max(24, Math.min(this.currentMap.width - 24, this.px));
-
-    // Platform collisions (top landing)
+    // 3. Platform collisions (top landing + solid terrain anti-embed safeguard)
     this.grounded = false;
     if (this.vy >= 0) {
       for (const p of this.currentMap.platforms) {
         if (p.oneWay && this.dropThroughTimer > 0) continue;
-        if (this.px >= p.x - 10 && this.px <= p.x + p.width + 10) {
-          if (prevY <= p.y + 10 && this.py >= p.y) {
+        const horizPad = p.oneWay ? 10 : 12;
+        if (this.px >= p.x - horizPad && this.px <= p.x + p.width + horizPad) {
+          if (prevY <= p.y + 12 && this.py >= p.y) {
             this.py = p.y;
             this.vy = 0;
             this.grounded = true;
             break;
           }
+        }
+      }
+    }
+
+    // Extra anti-embed safeguard for solid (!oneWay) platforms so player can never sink inside solid ground
+    if (!this.grounded) {
+      for (const p of this.currentMap.platforms) {
+        if (p.oneWay) continue;
+        if (
+          this.px > p.x + 2 &&
+          this.px < p.x + p.width - 2 &&
+          this.py > p.y &&
+          this.py <= p.y + 46 &&
+          this.vy >= 0
+        ) {
+          this.py = p.y;
+          this.vy = 0;
+          this.grounded = true;
+          break;
         }
       }
     }
@@ -2382,7 +2571,57 @@ export class GameEngine {
     this.animTime += dt;
   }
 
+  /**
+   * Prevents walking/dashing inside solid (!oneWay) terrain cliffs while allowing smooth MapleStory stair step-ups (<= 44px).
+   */
+  private resolveSolidHorizontalCollision(prevX: number, prevY: number): void {
+    const halfW = 14;
+    const bodyHeight = 52;
+
+    for (const p of this.currentMap.platforms) {
+      if (p.oneWay) continue;
+      // Must overlap horizontally with the solid block
+      if (this.px + halfW <= p.x || this.px - halfW >= p.x + p.width) continue;
+
+      // Must overlap vertically with the solid body (feet strictly below top surface, head above bottom)
+      const feetBelowTop = this.py - p.y;
+      if (feetBelowTop <= 4) continue;
+      if (this.py - bodyHeight >= p.y + p.height) continue;
+
+      // Smooth stair step-up for gentle district terraces / marble steps (e.g. Sanctum of Helios 30-40px steps!)
+      if (prevY - p.y <= 44 && prevY - p.y > 0) {
+        this.py = p.y;
+        this.vy = Math.min(0, this.vy);
+        this.grounded = true;
+        continue;
+      }
+
+      // Hard solid cliff wall stop — push cleanly back to whichever side the player came from!
+      if (prevX <= p.x + 2) {
+        this.px = p.x - halfW;
+        if (this.vx > 0) this.vx = 0;
+      } else if (prevX >= p.x + p.width - 2) {
+        this.px = p.x + p.width + halfW;
+        if (this.vx < 0) this.vx = 0;
+      } else {
+        // Player was somehow already inside a solid cliff: push to nearest edge cleanly
+        const distLeft = Math.abs(this.px - p.x);
+        const distRight = Math.abs(p.x + p.width - this.px);
+        if (distLeft <= distRight) {
+          this.px = p.x - halfW;
+        } else {
+          this.px = p.x + p.width + halfW;
+        }
+        this.vx = 0;
+      }
+    }
+  }
+
   private updateMonsters(dt: number): void {
+    const isGuest = this.network.isPartyGuest();
+    const envSpeedMult = getGlobalEnvModifiers(this.envSystem.state).monsterSpeedMult;
+    const syncLerp = 1 - Math.exp(-10 * dt);
+
     for (const m of this.monsters) {
       m.animTime += dt;
       if (m.hurtFlash > 0) m.hurtFlash -= dt;
@@ -2390,7 +2629,7 @@ export class GameEngine {
 
       if (m.state === 'dead') {
         m.respawnTimer -= dt;
-        if (m.respawnTimer <= 0) {
+        if (m.respawnTimer <= 0 && !(isGuest && (m.syncTimer ?? 0) > 0)) {
           m.state = 'walk';
           m.hp = m.maxHp;
           m.x = m.homeMinX + Math.random() * Math.max(20, m.homeMaxX - m.homeMinX);
@@ -2399,37 +2638,43 @@ export class GameEngine {
         continue;
       }
 
-      // Simple lively MapleStory patrol & aggro nudge
-      m.stateTimer -= dt;
-      if (m.aggroTimer > 0 && Math.abs(this.py - m.y) < 110) {
-        m.facing = this.px >= m.x ? 1 : -1;
-        m.state = 'walk';
-      } else if (m.stateTimer <= 0) {
-        if (Math.random() < 0.3) {
-          m.state = 'idle';
-          m.stateTimer = 0.8 + Math.random() * 1.4;
-        } else {
+      // When Guest is on the same map as Host, smoothly glide to Host's authoritative coordinates at 60 FPS!
+      if (isGuest && m.syncTimer && m.syncTimer > 0 && m.syncTargetX !== undefined && m.syncTargetY !== undefined) {
+        m.syncTimer -= dt;
+        m.x += (m.syncTargetX - m.x) * syncLerp;
+        m.y += (m.syncTargetY - m.y) * syncLerp;
+      } else {
+        // Simple lively MapleStory patrol & aggro nudge (Host or Solo)
+        m.stateTimer -= dt;
+        if (m.aggroTimer > 0 && Math.abs(this.py - m.y) < 110) {
+          m.facing = this.px >= m.x ? 1 : -1;
           m.state = 'walk';
-          m.facing = Math.random() > 0.5 ? 1 : -1;
-          m.stateTimer = 1.6 + Math.random() * 2.8;
+        } else if (m.stateTimer <= 0) {
+          if (Math.random() < 0.3) {
+            m.state = 'idle';
+            m.stateTimer = 0.8 + Math.random() * 1.4;
+          } else {
+            m.state = 'walk';
+            m.facing = Math.random() > 0.5 ? 1 : -1;
+            m.stateTimer = 1.6 + Math.random() * 2.8;
+          }
         }
-      }
 
-      if (m.state === 'walk') {
-        const envSpeedMult = getGlobalEnvModifiers(this.envSystem.state).monsterSpeedMult;
-        m.x += m.facing * m.species.speed * envSpeedMult * dt;
-        if (m.x < m.homeMinX) {
-          m.x = m.homeMinX;
-          m.facing = 1;
-        } else if (m.x > m.homeMaxX) {
-          m.x = m.homeMaxX;
-          m.facing = -1;
+        if (m.state === 'walk') {
+          m.x += m.facing * m.species.speed * envSpeedMult * dt;
+          if (m.x < m.homeMinX) {
+            m.x = m.homeMinX;
+            m.facing = 1;
+          } else if (m.x > m.homeMaxX) {
+            m.x = m.homeMaxX;
+            m.facing = -1;
+          }
         }
-      }
 
-      // Majestic underwater swimming glide for the Colossal Great Leviathan Whale Boss!
-      if (m.kind === 'leviathan_whale') {
-        m.y = m.homeY - 68 + Math.sin(m.animTime * 0.85) * 62;
+        // Majestic underwater swimming glide for the Colossal Great Leviathan Whale Boss!
+        if (m.kind === 'leviathan_whale') {
+          m.y = m.homeY - 68 + Math.sin(m.animTime * 0.85) * 62;
+        }
       }
 
       // Touch damage to player
@@ -2478,11 +2723,16 @@ export class GameEngine {
           Math.abs(p.y - (m.y - m.species.height * 0.45)) < m.species.height * 0.55 + p.radius
         ) {
           p.hitIds.add(m.id);
-          this.applyDamageToMonster(m, p.damage, p.isCrit);
-          if (p.skillId) {
-            this.grantSkillExp(p.skillId, 7);
+          if (p.visualOnly) {
+            // Remote teammate's magic bolt: crisp visual impact spark without double-applying damage!
+            this.spawnEffect(p.x, p.y, 'hit_spark', p.color, 0.85, false);
+          } else {
+            this.applyDamageToMonster(m, p.damage, p.isCrit);
+            if (p.skillId) {
+              this.grantSkillExp(p.skillId, 7);
+            }
+            this.grantEquippedWeaponMasteryExp(5);
           }
-          this.grantEquippedWeaponMasteryExp(5);
           p.pierce--;
           if (p.pierce <= 0) {
             remove = true;
@@ -2662,20 +2912,31 @@ export class GameEngine {
       drawMonster(ctx, m);
     }
 
-    // 10. Item Drops
-    this.renderDrops(ctx);
+    // 10. Item Drops (viewport culled for silky FPS!)
+    this.renderDrops(ctx, viewLeft, viewRight);
 
-    // 11. Remote Co-op Party Teammates (with live visible gear, weapons, skills & chat bubbles!)
+    // 11. Remote Co-op Party Teammates (60 FPS smooth interpolation, live gear, HP bar & clock-safe chat bubbles!)
     const nowMs = Date.now();
     for (const rp of this.network.getRemotePlayers(this.currentMap.id)) {
+      const sm = this.remoteSmooth.get(rp.id);
+      const rx = sm ? sm.x : rp.x;
+      const ry = sm ? sm.y : rp.y;
+      if (rx < viewLeft - 140 || rx > viewRight + 140) continue;
+      const rPose = sm ? sm.pose : rp.pose;
+      const rAnim = sm ? sm.animTime : rp.animTime;
+      const rAtkProg =
+        sm && sm.attackTimer > 0
+          ? 1 - sm.attackTimer / PHYSICS.ATTACK_LOCK_TIME
+          : rp.attackProgress ?? 0;
+
       const rf = FAITHS[rp.faith] ?? FAITHS.greek;
       drawChibiCharacter(ctx, rp.appearance, {
-        x: rp.x,
-        y: rp.y,
+        x: rx,
+        y: ry,
         facing: rp.facing,
-        pose: rp.pose,
-        animTime: rp.animTime,
-        attackProgress: rp.attackProgress ?? 0,
+        pose: rPose,
+        animTime: rAnim,
+        attackProgress: rAtkProg,
         job: rp.job,
         equipment: rp.equipment,
         cosmetics: rp.cosmetics,
@@ -2683,8 +2944,12 @@ export class GameEngine {
         titleBadge: `${rf.emblem} ${rf.name}`,
         level: rp.level,
       });
+
+      // MMO Party HP Micro-Bar right above teammate's head!
+      this.drawPartyOverheadHpBar(ctx, rx, ry - 78, rp.hp, rp.maxHp);
+
       if (rp.chatText && rp.chatUntil && nowMs < rp.chatUntil) {
-        this.drawChatBubble(ctx, rp.x, rp.y - 98, rp.chatText);
+        this.drawChatBubble(ctx, rx, ry - 106, rp.chatText);
       }
     }
 
@@ -2706,13 +2971,13 @@ export class GameEngine {
       titleBadge: `${FAITHS[this.character.faith]?.emblem ?? ''} ${FAITHS[this.character.faith]?.name ?? 'Devotee'}`,
       level: this.character.level,
     });
-    if (this.localChatText && Date.now() < this.localChatUntil) {
-      this.drawChatBubble(ctx, this.px, this.py - 98, this.localChatText);
+    if (this.localChatText && nowMs < this.localChatUntil) {
+      this.drawChatBubble(ctx, this.px, this.py - 102, this.localChatText);
     }
 
-    // 13. Projectiles & Skill VFX
-    this.renderProjectiles(ctx);
-    this.renderEffects(ctx);
+    // 13. Projectiles & Skill VFX (viewport culled!)
+    this.renderProjectiles(ctx, viewLeft, viewRight);
+    this.renderEffects(ctx, viewLeft, viewRight);
 
     // 14. Ambient Petals / Butterflies / Sunmotes / Embers
     this.renderAmbient(ctx, viewLeft, viewRight);
@@ -2721,7 +2986,7 @@ export class GameEngine {
     this.renderNightLights(ctx, viewLeft, viewRight);
 
     // 15. Iconic Bold MapleStory Floating Damage Numbers & LEVEL UP Banner!
-    this.renderFloatingTexts(ctx);
+    this.renderFloatingTexts(ctx, viewLeft, viewRight);
     if (this.levelUpBannerTimer > 0) {
       this.renderLevelUpBanner(ctx);
     }
@@ -3016,6 +3281,34 @@ export class GameEngine {
     ctx.restore();
   }
 
+  private drawPartyOverheadHpBar(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    hp: number,
+    maxHp: number
+  ): void {
+    const pct = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+    const bw = 42;
+    const bh = 5;
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 22, 34, 0.84)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x - bw / 2, y, bw, bh, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = pct > 0.45 ? '#55eb7b' : pct > 0.22 ? '#ffc845' : '#ff5252';
+    if (pct > 0) {
+      ctx.beginPath();
+      ctx.roundRect(x - bw / 2 + 1, y + 1, (bw - 2) * pct, bh - 2, 1.5);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
   private drawChatBubble(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
     ctx.save();
     ctx.font = '800 11.5px "Nunito", sans-serif';
@@ -3118,8 +3411,9 @@ export class GameEngine {
     ctx.restore();
   }
 
-  private renderDrops(ctx: CanvasRenderingContext2D): void {
+  private renderDrops(ctx: CanvasRenderingContext2D, viewLeft: number, viewRight: number): void {
     for (const d of this.drops) {
+      if (d.x < viewLeft || d.x > viewRight) continue;
       const bob = d.grounded ? Math.sin(this.worldTime * 5 + d.id) * 3.5 : 0;
       ctx.save();
       ctx.translate(d.x, d.y - 12 + bob);
@@ -3197,8 +3491,9 @@ export class GameEngine {
     }
   }
 
-  private renderProjectiles(ctx: CanvasRenderingContext2D): void {
+  private renderProjectiles(ctx: CanvasRenderingContext2D, viewLeft: number, viewRight: number): void {
     for (const p of this.projectiles) {
+      if (p.x < viewLeft || p.x > viewRight) continue;
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(Math.atan2(p.vy, p.vx));
@@ -3216,19 +3511,31 @@ export class GameEngine {
         ctx.fill();
         ctx.stroke();
       } else if (p.style === 'sunbolt') {
-        ctx.shadowColor = p.color;
-        ctx.shadowBlur = 14;
+        // Ultra-fast layered arcane magic glow (zero expensive Canvas2D shadowBlur!)
+        ctx.globalAlpha = 0.34;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.ellipse(-3, 0, 24, 11.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
-        ctx.ellipse(0, 0, 18, 7, 0, 0, Math.PI * 2);
+        ctx.ellipse(0, 0, 17, 6.5, 0, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = p.color;
         ctx.lineWidth = 3;
         ctx.stroke();
       } else if (p.style === 'chakram') {
         ctx.rotate(this.worldTime * 22);
+        ctx.globalAlpha = 0.32;
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = 4;
+        ctx.lineWidth = 8;
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.arc(0, 0, 10, 0, Math.PI * 2);
         ctx.stroke();
@@ -3243,8 +3550,9 @@ export class GameEngine {
     }
   }
 
-  private renderEffects(ctx: CanvasRenderingContext2D): void {
+  private renderEffects(ctx: CanvasRenderingContext2D, viewLeft: number, viewRight: number): void {
     for (const fx of this.effects) {
+      if (fx.x < viewLeft - 180 || fx.x > viewRight + 180) continue;
       const t = 1 - fx.life / fx.maxLife;
       const alpha = 1 - t;
       ctx.save();
@@ -3253,11 +3561,11 @@ export class GameEngine {
 
       if (fx.kind === 'slash' || fx.kind === 'spear_thrust') {
         ctx.scale(fx.facing * fx.scale, fx.scale);
-        ctx.strokeStyle = fx.color;
-        ctx.shadowColor = fx.color;
-        ctx.shadowBlur = 12;
-        ctx.lineWidth = (1 - t) * 14 + 3;
         ctx.lineCap = 'round';
+        // Outer soft glow pass (fast replacement for shadowBlur!)
+        ctx.strokeStyle = fx.color;
+        ctx.globalAlpha = Math.max(0, alpha * 0.35);
+        ctx.lineWidth = (1 - t) * 20 + 7;
         ctx.beginPath();
         if (fx.kind === 'spear_thrust') {
           ctx.moveTo(-25, 0);
@@ -3266,14 +3574,24 @@ export class GameEngine {
           ctx.arc(-8, 0, 42 + t * 14, -1.1, 1.1);
         }
         ctx.stroke();
+
+        // Crisp bright core slash
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.strokeStyle = fx.color;
+        ctx.lineWidth = (1 - t) * 11 + 2.5;
+        ctx.stroke();
       } else if (fx.kind === 'sun_nova') {
         const r = 35 + t * 175 * fx.scale;
         ctx.strokeStyle = fx.color;
-        ctx.shadowColor = fx.color;
-        ctx.shadowBlur = 18;
-        ctx.lineWidth = (1 - t) * 18 + 2;
+        ctx.globalAlpha = Math.max(0, alpha * 0.35);
+        ctx.lineWidth = (1 - t) * 26 + 6;
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.globalAlpha = Math.max(0, alpha);
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = (1 - t) * 8 + 2;
         ctx.stroke();
       } else if (fx.kind === 'shadow_cross') {
         const r = 50 * fx.scale;
@@ -3344,8 +3662,9 @@ export class GameEngine {
     }
   }
 
-  private renderFloatingTexts(ctx: CanvasRenderingContext2D): void {
+  private renderFloatingTexts(ctx: CanvasRenderingContext2D, viewLeft: number, viewRight: number): void {
     for (const ft of this.floatingTexts) {
+      if (ft.x < viewLeft - 120 || ft.x > viewRight + 120) continue;
       const alpha = Math.min(1, (ft.life / ft.maxLife) * 1.5);
       ctx.save();
       ctx.globalAlpha = alpha;
@@ -3418,6 +3737,20 @@ export class GameEngine {
     for (const m of this.monsters) {
       if (m.state === 'dead') continue;
       mCtx.fillRect(m.x * sx - 1, m.y * sy - 3, 2.2, 2.2);
+    }
+
+    // Party Teammates on same map (bright MMO emerald dots!)
+    for (const rp of this.network.getRemotePlayers(this.currentMap.id)) {
+      const sm = this.remoteSmooth.get(rp.id);
+      const rx = sm ? sm.x : rp.x;
+      const ry = sm ? sm.y : rp.y;
+      mCtx.fillStyle = '#4bff8c';
+      mCtx.strokeStyle = '#0c3b1e';
+      mCtx.lineWidth = 1.1;
+      mCtx.beginPath();
+      mCtx.arc(rx * sx, ry * sy - 2, 3.4, 0, Math.PI * 2);
+      mCtx.fill();
+      mCtx.stroke();
     }
 
     // Player blinking bright yellow pin

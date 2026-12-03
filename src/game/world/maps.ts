@@ -175,14 +175,15 @@ export const WORLD_MAPS: Record<string, WorldMapDef> = {
       { x: 0, y: 980, width: 1120, height: 520, style: 'grass_earth', hasWalls: true, depth: 520 },
       // Floating courier platform with rope ladder (homage to Maria's ledge in Ref Image 1!)
       { x: 960, y: 760, width: 260, height: 34, style: 'grass_earth', oneWay: true },
-      // Lower valley road with ivy signpost
-      { x: 1120, y: 1110, width: 780, height: 390, style: 'grass_earth', hasWalls: true, depth: 390 },
-      // Mid-right elevated snail plateau (accessible via hanging rope!)
-      { x: 1620, y: 890, width: 520, height: 610, style: 'grass_earth', hasWalls: true, depth: 610 },
+      // Lower valley road with ivy signpost (cleanly abuts cliff face at x=1670!)
+      { x: 1120, y: 1110, width: 550, height: 390, style: 'grass_earth', hasWalls: true, depth: 390 },
+      // Mid-right elevated snail plateau (accessible via hanging rope right on cliff face!)
+      { x: 1670, y: 890, width: 470, height: 610, style: 'grass_earth', hasWalls: true, depth: 610 },
       // Upper floating olive bridge over the gorge
       { x: 1840, y: 690, width: 320, height: 30, style: 'grass_earth', oneWay: true },
-      // Ancient stone bridge connecting to eastern hunting plains
+      // Ancient stone bridge connecting to eastern hunting plains + solid lower gorge floor underneath!
       { x: 2140, y: 970, width: 340, height: 22, style: 'wood_bridge', oneWay: true },
+      { x: 2140, y: 1140, width: 340, height: 360, style: 'grass_earth', hasWalls: true, depth: 360 },
       // Broad eastern hunting meadow (multi-tiered for Acorn Caps & Ambrosia Slimes)
       { x: 2480, y: 970, width: 1480, height: 530, style: 'grass_earth', hasWalls: true, depth: 530 },
       { x: 2660, y: 780, width: 380, height: 30, style: 'grass_earth', oneWay: true },
@@ -191,8 +192,10 @@ export const WORLD_MAPS: Record<string, WorldMapDef> = {
     ],
     ladders: [
       { x: 1030, topY: 760, bottomY: 980, style: 'rope_ladder' },
-      { x: 1675, topY: 890, bottomY: 1110, style: 'rope' },
+      { x: 1136, topY: 980, bottomY: 1110, style: 'rope' },
+      { x: 1654, topY: 890, bottomY: 1110, style: 'rope' },
       { x: 1990, topY: 690, bottomY: 890, style: 'rope_ladder' },
+      { x: 2310, topY: 970, bottomY: 1140, style: 'rope_ladder' },
       { x: 2850, topY: 780, bottomY: 970, style: 'rope_ladder' },
       { x: 3060, topY: 560, bottomY: 780, style: 'rope' },
     ],
@@ -657,23 +660,25 @@ export const WORLD_MAPS: Record<string, WorldMapDef> = {
       // West canyon entrance
       { x: 0, y: 1150, width: 1320, height: 500, style: 'titan_stone', hasWalls: true, depth: 500 },
       { x: 520, y: 940, width: 420, height: 32, style: 'titan_stone', oneWay: true },
-      // Broken aqueduct bridge over chasm
+      // Broken aqueduct bridge over chasm + solid sunken canyon floor underneath!
       { x: 1320, y: 1090, width: 320, height: 26, style: 'marble', oneWay: true },
-      // Central sunken arena floor
-      { x: 1640, y: 1210, width: 1560, height: 440, style: 'titan_stone', hasWalls: true, depth: 440 },
+      { x: 1320, y: 1210, width: 320, height: 440, style: 'titan_stone', hasWalls: true, depth: 440 },
+      // Central sunken arena floor (cleanly abuts East cliff at x=3250!)
+      { x: 1640, y: 1210, width: 1610, height: 440, style: 'titan_stone', hasWalls: true, depth: 440 },
       { x: 1840, y: 980, width: 460, height: 32, style: 'titan_stone', oneWay: true },
       { x: 2460, y: 920, width: 520, height: 32, style: 'marble', oneWay: true },
       { x: 2120, y: 740, width: 420, height: 30, style: 'marble', oneWay: true },
       // East Minotaur Altar plateau
-      { x: 3200, y: 1080, width: 1200, height: 570, style: 'titan_stone', hasWalls: true, depth: 570 },
+      { x: 3250, y: 1080, width: 1150, height: 570, style: 'titan_stone', hasWalls: true, depth: 570 },
       { x: 3440, y: 860, width: 480, height: 32, style: 'marble', oneWay: true },
     ],
     ladders: [
       { x: 720, topY: 940, bottomY: 1150, style: 'rope_ladder' },
+      { x: 1480, topY: 1090, bottomY: 1210, style: 'rope_ladder' },
       { x: 2040, topY: 980, bottomY: 1210, style: 'marble_chain' },
       { x: 2320, topY: 740, bottomY: 980, style: 'marble_chain' },
       { x: 2740, topY: 920, bottomY: 1210, style: 'rope_ladder' },
-      { x: 3260, topY: 1080, bottomY: 1210, style: 'rope' },
+      { x: 3234, topY: 1080, bottomY: 1210, style: 'rope' },
       { x: 3680, topY: 860, bottomY: 1080, style: 'marble_chain' },
     ],
     portals: [

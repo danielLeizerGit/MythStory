@@ -589,6 +589,21 @@ export interface Projectile {
   life: number;
   style: 'pebble' | 'sunbolt' | 'arrow' | 'chakram' | 'wave';
   skillId?: string;
+  /** True for projectiles spawned from remote party allies (renders & sparks visually without double-dealing damage) */
+  visualOnly?: boolean;
+}
+
+export interface SyncedProjectileSpawn {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  color: string;
+  glow: string;
+  pierce: number;
+  life: number;
+  style: Projectile['style'];
 }
 
 export interface VisualEffect {
@@ -636,6 +651,10 @@ export interface MonsterEntity {
   aggroTimer: number;
   timeFilter?: TimePhase[];
   weatherFilter?: WeatherType[];
+  /** Smooth Guest-side interpolation targets from Party Host authoritative sync */
+  syncTargetX?: number;
+  syncTargetY?: number;
+  syncTimer?: number;
 }
 
 export interface RemotePlayerSnapshot {
@@ -653,10 +672,13 @@ export interface RemotePlayerSnapshot {
   mapId: string;
   x: number;
   y: number;
+  vx?: number;
+  vy?: number;
   facing: 1 | -1;
   pose: PoseState;
   animTime: number;
   attackProgress?: number;
+  attackSeq?: number;
   isHost?: boolean;
   chatText?: string;
   chatUntil?: number;
@@ -702,7 +724,7 @@ export interface SyncedMonsterSnapshot {
 
 export interface NetworkAdapter {
   mode: 'solo' | 'lan' | 'p2p';
-  broadcastPlayerState(snapshot: RemotePlayerSnapshot): void;
+  broadcastPlayerState(snapshot: RemotePlayerSnapshot, forceImmediate?: boolean): void;
   getRemotePlayers(mapId: string): RemotePlayerSnapshot[];
   getSameMapPartyCount(mapId: string): number;
   isPartyActive(): boolean;
@@ -729,6 +751,7 @@ export interface NetworkAdapter {
     facing: 1 | -1,
     scale: number
   ): void;
+  broadcastProjectileSpawn(mapId: string, projectiles: SyncedProjectileSpawn[]): void;
   broadcastStoryEvent(mapId: string, eventKey: string, triggeredBy: string): void;
   broadcastEnvSync(env: EnvironmentState): void;
   broadcastLightning(): void;

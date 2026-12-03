@@ -8,6 +8,7 @@ import {
   PartyStateSnapshot,
   RemotePlayerSnapshot,
   SyncedMonsterSnapshot,
+  SyncedProjectileSpawn,
   VisualEffect,
 } from '../types';
 
@@ -45,6 +46,7 @@ export interface CoopEventHandlers {
     facing: 1 | -1,
     scale: number
   ) => void;
+  onReceiveProjectileSpawn?: (mapId: string, projectiles: SyncedProjectileSpawn[]) => void;
   onReceiveStoryEvent?: (mapId: string, eventKey: string, triggeredBy: string) => void;
   onReceiveEnvSync?: (env: EnvironmentState) => void;
   onReceiveLightning?: () => void;
@@ -100,6 +102,13 @@ type WirePacket =
       color: string;
       facing: 1 | -1;
       scale: number;
+    }
+  | {
+      pid: string;
+      senderId: string;
+      type: 'projectile_spawn';
+      mapId: string;
+      projectiles: SyncedProjectileSpawn[];
     }
   | {
       pid: string;
@@ -200,6 +209,8 @@ export class CoopPartyNetwork implements NetworkAdapter {
   private localSessionId = `peer_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   private localSnapshot: RemotePlayerSnapshot | null = null;
   private remotePeers = new Map<string, RemotePlayerSnapshot>();
+  /** Receiver-clock-authoritative overhead chat bubbles (immune to PC/mobile clock skew and player_state overwrites!) */
+  private peerChatBubbles = new Map<string, { text: string; until: number }>();
   private chatHistory: PartyChatMessage[] = [];
   private settings: PartySettings = { shareExp: true, shareMoney: true };
 
@@ -293,7 +304,12 @@ export class CoopPartyNetwork implements NetworkAdapter {
     const out: RemotePlayerSnapshot[] = [];
     for (const p of this.remotePeers.values()) {
       if (p.mapId === mapId && now - (p.lastSeen ?? 0) <= STALE_PEER_MS) {
-        out.push(p);
+        const bubble = this.peerChatBubbles.get(p.id);
+        if (bubble && now < bubble.until) {
+          out.push({ ...p, chatText: bubble.text, chatUntil: bubble.until });
+        } else {
+          out.push({ ...p, chatText: undefined, chatUntil: undefined });
+        }
       }
     }
     return out;
@@ -579,6 +595,7 @@ export class CoopPartyNetwork implements NetworkAdapter {
     }
 
     this.remotePeers.clear();
+    this.peerChatBubbles.clear();
     if (this.connectTimeout !== null) {
       clearTimeout(this.connectTimeout);
       this.connectTimeout = null;
@@ -659,24 +676,24 @@ export class CoopPartyNetwork implements NetworkAdapter {
 
   // ================= NETWORK ADAPTER GAMEPLAY BROADCASTS =================
 
-  public broadcastPlayerState(snapshot: RemotePlayerSnapshot): void {
+  public broadcastPlayerState(snapshot: RemotePlayerSnapshot, forceImmediate = false): void {
+    // Strip raw chatUntil epoch timestamps from wire snapshots — chat bubbles are synced via
+    // dedicated 'party_chat' packets using each receiver's local clock (immune to PC/mobile clock skew!)
     const tagged: RemotePlayerSnapshot = {
       ...snapshot,
       id: this.localSessionId,
       isHost: this.role === 'host',
-      chatText:
-        this.localSnapshot?.chatUntil && Date.now() < this.localSnapshot.chatUntil
-          ? this.localSnapshot.chatText
-          : undefined,
-      chatUntil: this.localSnapshot?.chatUntil,
+      chatText: undefined,
+      chatUntil: undefined,
       lastSeen: Date.now(),
     };
     this.localSnapshot = tagged;
 
     if (this.role === 'solo') return;
     const now = performance.now();
-    // Smooth ~16 Hz network sync (lightweight on WebRTC DataChannels!)
-    if (now - this.lastStateBroadcast < 62) return;
+    // Crisp 20 Hz MMO tick rate (50ms), or instant flush on jump/attack (16ms floor)!
+    const minInterval = forceImmediate ? 16 : 50;
+    if (now - this.lastStateBroadcast < minInterval) return;
     this.lastStateBroadcast = now;
 
     this.broadcastWire(this.makePacket({ type: 'player_state', snapshot: tagged }));
@@ -729,6 +746,11 @@ export class CoopPartyNetwork implements NetworkAdapter {
     this.broadcastWire(
       this.makePacket({ type: 'skill_vfx', mapId, x, y, kind, color, facing, scale })
     );
+  }
+
+  public broadcastProjectileSpawn(mapId: string, projectiles: SyncedProjectileSpawn[]): void {
+    if (!this.isPartyActive() || projectiles.length === 0) return;
+    this.broadcastWire(this.makePacket({ type: 'projectile_spawn', mapId, projectiles }));
   }
 
   public broadcastStoryEvent(mapId: string, eventKey: string, triggeredBy: string): void {
@@ -858,6 +880,8 @@ export class CoopPartyNetwork implements NetworkAdapter {
         const isNew = !this.remotePeers.has(pkt.snapshot.id);
         this.remotePeers.set(pkt.snapshot.id, {
           ...pkt.snapshot,
+          chatText: undefined,
+          chatUntil: undefined,
           lastSeen: Date.now(),
         });
         if (isNew) {
@@ -882,6 +906,7 @@ export class CoopPartyNetwork implements NetworkAdapter {
       }
       case 'player_leave': {
         this.remotePeers.delete(pkt.senderId);
+        this.peerChatBubbles.delete(pkt.senderId);
         this.pushSystemChat(`👋 ${pkt.name} left the Party.`);
         this.emitState();
         break;
@@ -894,11 +919,11 @@ export class CoopPartyNetwork implements NetworkAdapter {
       case 'party_chat': {
         this.chatHistory.push(pkt.message);
         if (this.chatHistory.length > 40) this.chatHistory.shift();
-        const sender = this.remotePeers.get(pkt.senderId);
-        if (sender) {
-          sender.chatText = pkt.message.text;
-          sender.chatUntil = Date.now() + 5500;
-        }
+        // Store bubble strictly using RECEIVER's local clock so Host & Guests always see overhead bubbles!
+        this.peerChatBubbles.set(pkt.senderId, {
+          text: pkt.message.text,
+          until: Date.now() + 6000,
+        });
         this.emitState();
         break;
       }
@@ -934,6 +959,10 @@ export class CoopPartyNetwork implements NetworkAdapter {
         );
         break;
       }
+      case 'projectile_spawn': {
+        this.handlers.onReceiveProjectileSpawn?.(pkt.mapId, pkt.projectiles);
+        break;
+      }
       case 'story_event': {
         this.handlers.onReceiveStoryEvent?.(pkt.mapId, pkt.eventKey, pkt.triggeredBy);
         break;
@@ -966,12 +995,16 @@ export class CoopPartyNetwork implements NetworkAdapter {
   }
 
   private pruneStalePeers(): void {
-    if (this.remotePeers.size === 0) return;
     const now = Date.now();
+    for (const [id, bubble] of this.peerChatBubbles.entries()) {
+      if (now >= bubble.until) this.peerChatBubbles.delete(id);
+    }
+    if (this.remotePeers.size === 0) return;
     let changed = false;
     for (const [id, peer] of this.remotePeers.entries()) {
       if (now - (peer.lastSeen ?? 0) > STALE_PEER_MS) {
         this.remotePeers.delete(id);
+        this.peerChatBubbles.delete(id);
         changed = true;
       }
     }

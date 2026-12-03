@@ -103,6 +103,15 @@ let debugRevealGrimoires = false;
 let modalCleanup: (() => void) | null = null;
 let activeModal: 'none' | 'worldmap' | 'npc' | 'job' | 'stats' | 'shop' | 'stylist' | 'inventory' | 'party' = 'none';
 
+// DOM memoization caches (prevents 10x/sec innerHTML thrashing & layout lag in Co-op!)
+let lastEnvBadgesHtml = '';
+let lastCurrencyHtml = '';
+let lastHudSkillsHtml = '';
+let lastPartyHudHtml = '';
+let lastMapleChatHtml = '';
+let lastQuestHtml = '';
+let lastTutKeysHtml = '';
+
 // Zero-Cost Free P2P WebRTC Co-op Party Manager
 let pendingInviteRoom: string | null = getInviteRoomFromUrl();
 if (pendingInviteRoom) {
@@ -131,6 +140,8 @@ const coopNetwork = new CoopPartyNetwork({
     engine?.receiveRemoteMonsterHit(mapId, zoneIndex, kind, mx, my, dmg, isCrit),
   onReceiveSkillVfx: (mapId, x, y, kind, color, facing, scale) =>
     engine?.receiveRemoteSkillVfx(mapId, x, y, kind, color, facing, scale),
+  onReceiveProjectileSpawn: (mapId, list) =>
+    engine?.receiveRemoteProjectileSpawn(mapId, list),
   onReceiveStoryEvent: (mapId, eventKey, triggeredBy) =>
     engine?.receiveRemoteStoryEvent(mapId, eventKey, triggeredBy),
   onReceiveEnvSync: (env) => engine?.receiveHostEnvSync(env),
@@ -162,19 +173,23 @@ function renderMapleChatBox(state: PartyStateSnapshot): void {
   mcChanPill.textContent = isInParty ? 'Party' : 'All';
   mcChanPill.classList.toggle('party', isInParty);
 
-  if (state.chat.length === 0) {
-    mcLog.innerHTML = `<div class="mc-line sys">💬 Press <b>[Enter]</b> anytime to type & chat like MapleStory!</div>`;
-  } else {
-    mcLog.innerHTML = state.chat
-      .slice(-24)
-      .map((c) =>
-        c.system
-          ? `<div class="mc-line sys">${escapeChatHtml(c.text)}</div>`
-          : `<div class="mc-line"><span class="mc-tag">[${isInParty ? 'Party' : 'Say'}]</span> <b>${c.senderEmblem} ${escapeChatHtml(c.senderName)}:</b> ${escapeChatHtml(c.text)}</div>`
-      )
-      .join('');
+  const nextChatHtml =
+    state.chat.length === 0
+      ? `<div class="mc-line sys">💬 Press <b>[Enter]</b> anytime to type & chat like MapleStory!</div>`
+      : state.chat
+          .slice(-24)
+          .map((c) =>
+            c.system
+              ? `<div class="mc-line sys">${escapeChatHtml(c.text)}</div>`
+              : `<div class="mc-line"><span class="mc-tag">[${isInParty ? 'Party' : 'Say'}]</span> <b>${c.senderEmblem} ${escapeChatHtml(c.senderName)}:</b> ${escapeChatHtml(c.text)}</div>`
+          )
+          .join('');
+
+  if (nextChatHtml !== lastMapleChatHtml) {
+    lastMapleChatHtml = nextChatHtml;
+    mcLog.innerHTML = nextChatHtml;
+    mcLog.scrollTop = mcLog.scrollHeight;
   }
-  mcLog.scrollTop = mcLog.scrollHeight;
 }
 
 function getPartyModalActions() {
@@ -240,20 +255,18 @@ function renderPartySidebarHud(state: PartyStateSnapshot): void {
     })
     .join('');
 
-  partyHud.innerHTML = `
+  const nextPartyHtml = `
     <div class="ph-head">
       <span>🤝 Party (${state.members.length}/6)</span>
       <span style="font-size:10px; color:#a8e6ff;">${state.settings.shareExp ? 'EXP✓' : ''} ${state.settings.shareMoney ? 'Coin✓' : ''}</span>
     </div>
     ${rowsHtml}
   `;
+  if (nextPartyHtml !== lastPartyHudHtml) {
+    lastPartyHudHtml = nextPartyHtml;
+    partyHud.innerHTML = nextPartyHtml;
+  }
   partyHud.classList.remove('hidden');
-
-  partyHud.querySelectorAll<HTMLElement>('[data-ph-map]').forEach((b) => {
-    b.addEventListener('click', () => {
-      engine?.loadMap(b.dataset.phMap!, Number(b.dataset.phX), Number(b.dataset.phY), true);
-    });
-  });
 }
 
 function renderPartyHudAndModal(state: PartyStateSnapshot): void {
@@ -465,11 +478,15 @@ function updateHud(
     : coopNetwork.isPartyGuest()
     ? `<span class="env-buff-tag guest-sync">👑 Synced to Party Leader</span>`
     : '';
-  envBadges.innerHTML =
+  const nextEnvHtml =
     syncBadge +
     globalMods.summaryBadges
       .map((b) => `<span class="env-buff-tag">${b}</span>`)
       .join('');
+  if (nextEnvHtml !== lastEnvBadgesHtml) {
+    lastEnvBadgesHtml = nextEnvHtml;
+    envBadges.innerHTML = nextEnvHtml;
+  }
 
   // Update Weather Warning Banner
   if (env.pendingWarning) {
@@ -536,7 +553,11 @@ function updateHud(
 
   hudHpPots.textContent = String(countInventoryItem(char.inventory, 'use_hp_nectar'));
   hudMpPots.textContent = String(countInventoryItem(char.inventory, 'use_mp_ambrosia'));
-  hudCurrency.innerHTML = formatCurrencyHtml(char.copper);
+  const nextCurrencyHtml = formatCurrencyHtml(char.copper);
+  if (nextCurrencyHtml !== lastCurrencyHtml) {
+    lastCurrencyHtml = nextCurrencyHtml;
+    hudCurrency.innerHTML = nextCurrencyHtml;
+  }
 
   const pendingPoints = char.statPoints + char.skillPoints;
   if (pendingPoints > 0) {
@@ -548,6 +569,8 @@ function updateHud(
 
   // Interactive Beginner Tutorial OR Faith Ascension Banner
   const tutStep = char.tutorialStep ?? TUTORIAL_COMPLETE_STEP;
+  let nextQuestHtml = '';
+  let nextTutKeysHtml = '';
   if (tutStep < TUTORIAL_COMPLETE_STEP) {
     const cur = TUTORIAL_STEPS[tutStep];
     questHeader.textContent = `🏛 Beginner Guide (${tutStep + 1}/${TUTORIAL_COMPLETE_STEP})`;
@@ -556,8 +579,8 @@ function updateHud(
       tutStep === 3
         ? ` <span style="color:#ffe27a; font-weight:900;">(${Math.min(2, char.tutorialKills ?? 0)}/2)</span>`
         : '';
-    questText.innerHTML = `<div style="font-weight:900; color:#fff5c4; margin-bottom:2px;">${cur.title}${killNote}</div>${cur.instruction}`;
-    tutKeysRow.innerHTML = cur.keys.map((k) => `<span class="tut-keycap">${k}</span>`).join('');
+    nextQuestHtml = `<div style="font-weight:900; color:#fff5c4; margin-bottom:2px;">${cur.title}${killNote}</div>${cur.instruction}`;
+    nextTutKeysHtml = cur.keys.map((k) => `<span class="tut-keycap">${k}</span>`).join('');
     tutKeysRow.classList.remove('hidden');
     tutProgressTrack.classList.remove('hidden');
     tutProgressFill.style.width = `${Math.round((tutStep / TUTORIAL_COMPLETE_STEP) * 100)}%`;
@@ -571,14 +594,14 @@ function updateHud(
       btnTutorialAction.textContent = '? Guide';
       tutKeysRow.classList.add('hidden');
       tutProgressTrack.classList.add('hidden');
-      questText.innerHTML = `<b>Level 10 Reached!</b> Claim your <b>Faith Ascension Blessing (+5 SP)</b> from Oracle Pythia or below!`;
+      nextQuestHtml = `<b>Level 10 Reached!</b> Claim your <b>Faith Ascension Blessing (+5 SP)</b> from Oracle Pythia or below!`;
       btnJobNow.textContent = '✨ Claim Lv.10 Ascension!';
       btnJobNow.classList.remove('hidden');
     } else if (activeChapter) {
       questHeader.textContent = `🌊 Deluge Chronicle (${doneCount}/${DELUGE_CHRONICLE.length})`;
       btnTutorialAction.textContent = '? Guide';
-      questText.innerHTML = `<div style="font-weight:900; color:#fff5c4; margin-bottom:2px;">Ch.${activeChapter.chapterNum}: ${activeChapter.title}</div>${activeChapter.objective}`;
-      tutKeysRow.innerHTML = `<span class="tut-keycap">Stage ${activeChapter.stageNum}/15</span><span class="tut-keycap">[F] Event</span><span class="tut-keycap">[M] Map</span>`;
+      nextQuestHtml = `<div style="font-weight:900; color:#fff5c4; margin-bottom:2px;">Ch.${activeChapter.chapterNum}: ${activeChapter.title}</div>${activeChapter.objective}`;
+      nextTutKeysHtml = `<span class="tut-keycap">Stage ${activeChapter.stageNum}/15</span><span class="tut-keycap">[F] Event</span><span class="tut-keycap">[M] Map</span>`;
       tutKeysRow.classList.remove('hidden');
       tutProgressTrack.classList.remove('hidden');
       tutProgressFill.style.width = `${Math.round((doneCount / DELUGE_CHRONICLE.length) * 100)}%`;
@@ -588,9 +611,17 @@ function updateHud(
       btnTutorialAction.textContent = '? Guide';
       tutKeysRow.classList.add('hidden');
       tutProgressTrack.classList.add('hidden');
-      questText.innerHTML = `<b>The Rainbow Covenant is sealed!</b> Keep exploring the 15 Deluge stages, discovering hidden Grimoires, and training infinite Skill Levels!`;
+      nextQuestHtml = `<b>The Rainbow Covenant is sealed!</b> Keep exploring the 15 Deluge stages, discovering hidden Grimoires, and training infinite Skill Levels!`;
       btnJobNow.classList.add('hidden');
     }
+  }
+  if (nextQuestHtml !== lastQuestHtml) {
+    lastQuestHtml = nextQuestHtml;
+    questText.innerHTML = nextQuestHtml;
+  }
+  if (nextTutKeysHtml && nextTutKeysHtml !== lastTutKeysHtml) {
+    lastTutKeysHtml = nextTutKeysHtml;
+    tutKeysRow.innerHTML = nextTutKeysHtml;
   }
 
   // Skill Hotbar: [Ctrl] Basic Strike + 4 Customizable Open-Tree Slots [1] [2] [3] [4]!
@@ -604,7 +635,7 @@ function updateHud(
     })),
   ];
 
-  hudSkills.innerHTML = slotsData
+  const nextSkillsHtml = slotsData
     .map(({ slotIndex, keyLabel, skill }) => {
       if (!skill) {
         return `
@@ -629,14 +660,10 @@ function updateHud(
     })
     .join('');
 
-  hudSkills.querySelectorAll<HTMLElement>('[data-skill-slot]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      engine?.triggerSkillSlot(Number(btn.dataset.skillSlot));
-    });
-  });
-  hudSkills.querySelectorAll<HTMLElement>('[data-open-tree]').forEach((btn) => {
-    btn.addEventListener('click', showStatsModal);
-  });
+  if (nextSkillsHtml !== lastHudSkillsHtml) {
+    lastHudSkillsHtml = nextSkillsHtml;
+    hudSkills.innerHTML = nextSkillsHtml;
+  }
 }
 
 function startGameWithCharacter(character: CharacterSave): void {
@@ -697,14 +724,33 @@ function startGameWithCharacter(character: CharacterSave): void {
   }
 
   cancelAnimationFrame(minimapRaf);
-  const drawMini = () => {
-    if (engine) {
+  let lastMiniDraw = 0;
+  const drawMini = (now: number) => {
+    if (engine && now - lastMiniDraw >= 50) {
+      lastMiniDraw = now;
       engine.renderMinimap(minimapCtx, minimapCanvas.width, minimapCanvas.height);
     }
     minimapRaf = requestAnimationFrame(drawMini);
   };
   minimapRaf = requestAnimationFrame(drawMini);
 }
+
+// Single delegated click listeners (zero 10x/sec listener re-binding overhead!)
+hudSkills.addEventListener('click', (e) => {
+  const target = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-skill-slot], [data-open-tree]');
+  if (!target) return;
+  if (target.dataset.skillSlot !== undefined) {
+    engine?.triggerSkillSlot(Number(target.dataset.skillSlot));
+  } else if (target.dataset.openTree) {
+    showStatsModal();
+  }
+});
+
+partyHud.addEventListener('click', (e) => {
+  const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>('[data-ph-map]');
+  if (!btn || !engine) return;
+  engine.loadMap(btn.dataset.phMap!, Number(btn.dataset.phX), Number(btn.dataset.phY), true);
+});
 
 // Allow clicking the dark backdrop outside any modal to close cleanly too
 modalRoot.addEventListener('mousedown', (e) => {
